@@ -1,0 +1,20 @@
+# Rust build outputs
+target/
+**/target/
+Cargo.lock.bak
+
+# ESP-IDF / firmware build outputs
+firmware/build/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/CMakeCache.txt
+firmware/.cache/
+firmware/compile_commands.json
+
+# macOS
+.DS_Store
+*.xcuserstate
+
+# Local logs / scratch
+*.log
+*.tmp
