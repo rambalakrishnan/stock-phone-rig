@@ -21,9 +21,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Test protocol crate
-        run: cargo test --manifest-path protocol/Cargo.toml
+        working-directory: protocol
+        run: cargo test
       - name: Test vision crate
-        run: cargo test --manifest-path vision/Cargo.toml
+        working-directory: vision
+        run: cargo test
 
   macos-host:
     name: macOS host build
@@ -35,9 +37,11 @@ jobs:
         with:
           workspaces: host -> target
       - name: Build host release
-        run: cargo build --manifest-path host/Cargo.toml --release
+        working-directory: host
+        run: cargo build --release
       - name: Run host tests
-        run: cargo test --manifest-path host/Cargo.toml --release
+        working-directory: host
+        run: cargo test --release
 
   esp32s3-firmware:
     name: ESP32-S3 firmware build
@@ -56,4 +60,5 @@ jobs:
         with:
           workspaces: firmware -> target
       - name: Build firmware release
-        run: cargo build --manifest-path firmware/Cargo.toml --release
+        working-directory: firmware
+        run: cargo build --release
