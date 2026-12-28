@@ -6,9 +6,6 @@
 /// Maximum logical X/Y coordinate declared by the report map (0..32767).
 pub const MAX_COORD: u16 = 32767;
 
-/// HID Report ID for the single-touch digitizer report.
-pub const TOUCH_REPORT_ID: u8 = 1;
-
 /// Contact identifier for the single finger (only contact 0 is used).
 pub const CONTACT_ID: u8 = 0;
 
@@ -101,10 +98,12 @@ impl TouchEncoder {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub const fn is_down(&self) -> bool {
         self.down
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn last_position(&self) -> Option<(u16, u16)> {
         self.last_pos
     }

@@ -1,4 +1,5 @@
 mod ble;
+mod control;
 mod gatt;
 mod hid;
 

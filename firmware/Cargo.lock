@@ -725,6 +725,7 @@ dependencies = [
  "esp-idf-svc",
  "libc",
  "log",
+ "protocol",
 ]
 
 [[package]]
@@ -1018,6 +1019,10 @@ checksum = "00f528c9ee4b908f08eb962dc889d0131b4f10de6eecd9e83c18fbaee1bef229"
 dependencies = [
  "unicode-ident",
 ]
+
+[[package]]
+name = "protocol"
+version = "0.1.0"
 
 [[package]]
 name = "quote"

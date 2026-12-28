@@ -12,13 +12,15 @@ use std::sync::{Mutex, MutexGuard};
 
 use esp_idf_svc::sys::{
     ble_gatt_access_ctxt, ble_gatt_chr_def, ble_gatt_chr_flags, ble_gatt_dsc_def,
-    ble_gatt_svc_def, ble_hs_mbuf_to_flat, ble_uuid16_t, ble_uuid_t, os_mbuf,
-    BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN, BLE_ATT_ERR_READ_NOT_PERMITTED, BLE_ATT_ERR_UNLIKELY,
-    BLE_ATT_ERR_VALUE_NOT_ALLOWED, BLE_ATT_ERR_WRITE_NOT_PERMITTED, BLE_ATT_F_READ,
-    BLE_ATT_F_READ_ENC, BLE_GATT_ACCESS_OP_READ_CHR, BLE_GATT_ACCESS_OP_READ_DSC,
-    BLE_GATT_ACCESS_OP_WRITE_CHR, BLE_GATT_ACCESS_OP_WRITE_DSC, BLE_GATT_CHR_F_NOTIFY,
-    BLE_GATT_CHR_F_NOTIFY_INDICATE_ENC, BLE_GATT_CHR_F_READ, BLE_GATT_CHR_F_READ_ENC,
-    BLE_GATT_CHR_F_WRITE, BLE_GATT_CHR_F_WRITE_ENC, BLE_GATT_SVC_TYPE_PRIMARY, BLE_UUID_TYPE_16,
+    ble_gatt_svc_def, ble_hs_mbuf_to_flat, ble_uuid16_t, ble_uuid128_t, ble_uuid_t, os_mbuf,
+    BLE_ATT_ERR_INSUFFICIENT_RES, BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN,
+    BLE_ATT_ERR_READ_NOT_PERMITTED, BLE_ATT_ERR_UNLIKELY, BLE_ATT_ERR_VALUE_NOT_ALLOWED,
+    BLE_ATT_ERR_WRITE_NOT_PERMITTED, BLE_ATT_F_READ, BLE_ATT_F_READ_ENC,
+    BLE_GATT_ACCESS_OP_READ_CHR, BLE_GATT_ACCESS_OP_READ_DSC, BLE_GATT_ACCESS_OP_WRITE_CHR,
+    BLE_GATT_ACCESS_OP_WRITE_DSC, BLE_GATT_CHR_F_NOTIFY, BLE_GATT_CHR_F_NOTIFY_INDICATE_ENC,
+    BLE_GATT_CHR_F_READ, BLE_GATT_CHR_F_READ_ENC, BLE_GATT_CHR_F_WRITE,
+    BLE_GATT_CHR_F_WRITE_ENC, BLE_GATT_CHR_F_WRITE_NO_RSP, BLE_GATT_SVC_TYPE_PRIMARY,
+    BLE_UUID_TYPE_16, BLE_UUID_TYPE_128,
 };
 
 // ---------------------------------------------------------------------------
@@ -45,20 +47,46 @@ pub const DIS_PNP_ID_UUID: u16 = 0x2A50;
 pub const BATTERY_SERVICE_UUID: u16 = 0x180F;
 pub const BATTERY_LEVEL_UUID: u16 = 0x2A19;
 
-/// Placeholder 128-bit control-service UUID advertised alongside HOGP.
+/// 128-bit control-service UUID advertised alongside HOGP.
 ///
 /// Stored in NimBLE little-endian byte order (least significant byte first), matching
 /// `BleUuid::uuid128(...).to_le_bytes()` and the advertising 128-bit UUID list.
-/// GATT control-service implementation is deferred until after the HOGP milestone.
 pub const CONTROL_SERVICE_UUID_LE: [u8; 16] = [
     0x57, 0xE3, 0xA6, 0xB1, 0xD8, 0x2F, 0x04, 0x9C, 0x7A, 0x4E, 0x1D, 0x5B, 0x2A, 0x3C, 0x6F,
     0x8E,
 ];
 
+/// Control RX characteristic (write / write-without-response, encrypted).
+///
+/// Derived from the service UUID base with the least significant byte changed to 0x58.
+pub const CONTROL_RX_UUID_LE: [u8; 16] = [
+    0x58, 0xE3, 0xA6, 0xB1, 0xD8, 0x2F, 0x04, 0x9C, 0x7A, 0x4E, 0x1D, 0x5B, 0x2A, 0x3C, 0x6F,
+    0x8E,
+];
+
+/// Control TX characteristic (notify, encrypted). Derived from the service UUID base with
+/// the least significant byte changed to 0x59.
+pub const CONTROL_TX_UUID_LE: [u8; 16] = [
+    0x59, 0xE3, 0xA6, 0xB1, 0xD8, 0x2F, 0x04, 0x9C, 0x7A, 0x4E, 0x1D, 0x5B, 0x2A, 0x3C, 0x6F,
+    0x8E,
+];
+
+/// Maximum ATT write payload accepted on the control RX characteristic.
+pub const CONTROL_WRITE_MAX: usize = 520;
+
 const fn uuid16(value: u16) -> ble_uuid16_t {
     ble_uuid16_t {
         u: ble_uuid_t {
             type_: BLE_UUID_TYPE_16 as u8,
+        },
+        value,
+    }
+}
+
+const fn uuid128(value: [u8; 16]) -> ble_uuid128_t {
+    ble_uuid128_t {
+        u: ble_uuid_t {
+            type_: BLE_UUID_TYPE_128 as u8,
         },
         value,
     }
@@ -83,6 +111,10 @@ static UUID_DIS_PNP_ID: ble_uuid16_t = uuid16(DIS_PNP_ID_UUID);
 
 static UUID_BATTERY_SERVICE: ble_uuid16_t = uuid16(BATTERY_SERVICE_UUID);
 static UUID_BATTERY_LEVEL: ble_uuid16_t = uuid16(BATTERY_LEVEL_UUID);
+
+static UUID_CONTROL_SERVICE: ble_uuid128_t = uuid128(CONTROL_SERVICE_UUID_LE);
+static UUID_CONTROL_RX: ble_uuid128_t = uuid128(CONTROL_RX_UUID_LE);
+static UUID_CONTROL_TX: ble_uuid128_t = uuid128(CONTROL_TX_UUID_LE);
 
 // ---------------------------------------------------------------------------
 // Static attribute values and mutable report/protocol state
@@ -119,11 +151,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Snapshot the latest 7-byte input report served on a GATT read of Report ID 1.
-pub fn input_report() -> [u8; 7] {
-    *lock(&INPUT_REPORT_VALUE)
-}
-
 /// Update the characteristic value exposed on a GATT read of Report ID 1.
 pub fn set_input_report(report: [u8; 7]) {
     *lock(&INPUT_REPORT_VALUE) = report;
@@ -152,6 +179,8 @@ enum AttrId {
     DisSoftware,
     DisPnp,
     BatteryLevel,
+    ControlRx,
+    ControlTx,
 }
 
 const fn attr_arg(id: AttrId) -> *mut c_void {
@@ -179,19 +208,28 @@ fn attr_id(arg: *mut c_void) -> Option<AttrId> {
         14 => Some(AttrId::DisSoftware),
         15 => Some(AttrId::DisPnp),
         16 => Some(AttrId::BatteryLevel),
+        17 => Some(AttrId::ControlRx),
+        18 => Some(AttrId::ControlTx),
         _ => None,
     }
 }
 
-// HID characteristics require an encrypted link (HOGP). The report input characteristic's
-// CCCD write is also encrypted (NotifyIndicateEnc); NimBLE adds the CCCD automatically.
+// HID characteristics require an encrypted link (HOGP). The HID Control Point and Protocol
+// Mode characteristics advertise Write Without Response per HOGP. The report input
+// characteristic's CCCD write is also encrypted (NotifyIndicateEnc); NimBLE adds the CCCD
+// automatically.
 const HID_READ_FLAGS: ble_gatt_chr_flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC;
-const HID_WRITE_FLAGS: ble_gatt_chr_flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC;
+const HID_WRITE_FLAGS: ble_gatt_chr_flags =
+    BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE_ENC;
 const HID_PROTOCOL_FLAGS: ble_gatt_chr_flags = HID_READ_FLAGS | HID_WRITE_FLAGS;
 const HID_INPUT_REPORT_FLAGS: ble_gatt_chr_flags = BLE_GATT_CHR_F_READ
     | BLE_GATT_CHR_F_READ_ENC
     | BLE_GATT_CHR_F_NOTIFY
     | BLE_GATT_CHR_F_NOTIFY_INDICATE_ENC;
+const CONTROL_RX_FLAGS: ble_gatt_chr_flags =
+    BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE_ENC;
+const CONTROL_TX_FLAGS: ble_gatt_chr_flags =
+    BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_NOTIFY_INDICATE_ENC;
 const DIS_READ_FLAGS: ble_gatt_chr_flags = BLE_GATT_CHR_F_READ;
 const REPORT_REF_ATT_FLAGS: u8 = (BLE_ATT_F_READ | BLE_ATT_F_READ_ENC) as u8;
 
@@ -406,8 +444,25 @@ static BATTERY_CHARACTERISTICS: SyncChrDefs<2> = SyncChrDefs::new([
     ZERO_CHR,
 ]);
 
-/// Null-terminated HOGP + DIS + Battery service table for `BleDriver::new_with_services`.
-pub static SERVICES: SyncGattServices<4> = SyncGattServices::new([
+static CONTROL_CHARACTERISTICS: SyncChrDefs<3> = SyncChrDefs::new([
+    chr_def(
+        &UUID_CONTROL_RX.u as *const ble_uuid_t,
+        CONTROL_RX_FLAGS,
+        AttrId::ControlRx,
+        ptr::null_mut(),
+    ),
+    chr_def(
+        &UUID_CONTROL_TX.u as *const ble_uuid_t,
+        CONTROL_TX_FLAGS,
+        AttrId::ControlTx,
+        ptr::null_mut(),
+    ),
+    ZERO_CHR,
+]);
+
+/// Null-terminated HOGP + DIS + Battery + control service table for
+/// `BleDriver::new_with_services`.
+pub static SERVICES: SyncGattServices<5> = SyncGattServices::new([
     svc_def(
         &UUID_HID_SERVICE as *const ble_uuid16_t as *const ble_uuid_t,
         HID_CHARACTERISTICS.as_ptr(),
@@ -419,6 +474,10 @@ pub static SERVICES: SyncGattServices<4> = SyncGattServices::new([
     svc_def(
         &UUID_BATTERY_SERVICE as *const ble_uuid16_t as *const ble_uuid_t,
         BATTERY_CHARACTERISTICS.as_ptr(),
+    ),
+    svc_def(
+        &UUID_CONTROL_SERVICE.u as *const ble_uuid_t,
+        CONTROL_CHARACTERISTICS.as_ptr(),
     ),
     ZERO_SVC,
 ]);
@@ -442,7 +501,7 @@ extern "C" {
 /// Handles READ_CHR, READ_DSC, WRITE_CHR and WRITE_DSC. Reads always append the complete
 /// attribute value; NimBLE itself slices long reads (e.g. the 87-byte Report Map) by offset.
 unsafe extern "C" fn gatt_access(
-    _conn_handle: u16,
+    conn_handle: u16,
     _attr_handle: u16,
     ctxt: *mut ble_gatt_access_ctxt,
     arg: *mut c_void,
@@ -461,7 +520,7 @@ unsafe extern "C" fn gatt_access(
     match op {
         BLE_GATT_ACCESS_OP_READ_CHR => unsafe { read_chr(om, id) },
         BLE_GATT_ACCESS_OP_READ_DSC => unsafe { read_dsc(om, id) },
-        BLE_GATT_ACCESS_OP_WRITE_CHR => unsafe { write_chr(om, id) },
+        BLE_GATT_ACCESS_OP_WRITE_CHR => unsafe { write_chr(om, id, conn_handle) },
         BLE_GATT_ACCESS_OP_WRITE_DSC => unsafe { write_dsc(om, id) },
         _ => BLE_ATT_ERR_UNLIKELY as c_int,
     }
@@ -508,9 +567,10 @@ unsafe fn read_chr(om: *mut os_mbuf, id: AttrId) -> c_int {
         AttrId::DisSoftware => unsafe { append_value(om, DIS_SOFTWARE_REVISION_VALUE) },
         AttrId::DisPnp => unsafe { append_value(om, &DIS_PNP_ID_VALUE) },
         AttrId::BatteryLevel => unsafe { append_value(om, &BATTERY_LEVEL_VALUE) },
-        AttrId::ReportRefInput | AttrId::ReportRefFeature => {
-            BLE_ATT_ERR_READ_NOT_PERMITTED as c_int
-        }
+        AttrId::ReportRefInput
+        | AttrId::ReportRefFeature
+        | AttrId::ControlRx
+        | AttrId::ControlTx => BLE_ATT_ERR_READ_NOT_PERMITTED as c_int,
     }
 }
 
@@ -544,7 +604,19 @@ unsafe fn flatten_write(om: *mut os_mbuf, buf: &mut [u8]) -> Option<usize> {
     }
 }
 
-unsafe fn write_chr(om: *mut os_mbuf, id: AttrId) -> c_int {
+unsafe fn write_chr(om: *mut os_mbuf, id: AttrId, conn_handle: u16) -> c_int {
+    if id == AttrId::ControlRx {
+        let mut buf = [0u8; CONTROL_WRITE_MAX];
+        let Some(len) = (unsafe { flatten_write(om, &mut buf) }) else {
+            return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN as c_int;
+        };
+        return if crate::control::enqueue_rx(conn_handle, &buf[..len]) {
+            0
+        } else {
+            BLE_ATT_ERR_INSUFFICIENT_RES as c_int
+        };
+    }
+
     let mut buf = [0u8; 32];
     let Some(len) = (unsafe { flatten_write(om, &mut buf) }) else {
         return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN as c_int;
