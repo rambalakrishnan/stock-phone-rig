@@ -1,0 +1,16 @@
+[build]
+target = "xtensa-esp32s3-espidf"
+
+[target.'cfg(target_os = "espidf")']
+linker = "ldproxy"
+# runner = "espflash flash --monitor"
+# Using newlib (see sdkconfig.defaults); picolibc cfg is not needed.
+rustflags = ["--cfg", "espidf_time64"]
+
+[unstable]
+build-std = ["std", "panic_abort"]
+
+[env]
+MCU = "esp32s3"
+ESP_IDF_VERSION = "v6.1"
+ESP_IDF_TOOLS_INSTALL_DIR = "global"
