@@ -58,19 +58,29 @@
 //!
 //! ## API/version uncertainties and exact build blockers
 //!
-//! 1. **No macOS compilation has happened.** This repository lives on a Linux
-//!    x86_64 host without an `aarch64-apple-darwin` Rust target, Xcode, or the
-//!    Apple SDKs, and modifying rustup toolchains is out of scope. Linux
-//!    `cargo check` only compiles the `cfg(not(target_os = "macos"))` stubs and
-//!    pure-Rust modules; it is **not** proof that the macOS code compiles or
-//!    links. First real check on macOS:
-//!    `cargo check --target aarch64-apple-darwin` (or native `cargo check`).
-//! 2. **Binding edge cases not compile-verified:** the `define_class!` delegate
-//!    implementation signature, block coercion for
-//!    `requestAccessForMediaType_completionHandler`, `NSDictionary` slicing
-//!    with `CFString -> &NSString` (`AsRef<NSString>` toll-free bridge), and
-//!    `MLDictionaryFeatureProvider`/`MLFeatureProvider` protocol-object
-//!    coercions are written from inspected source but need a macOS build.
+//! 1. **No native macOS build/link/run has happened.** This repository lives
+//!    on a Linux x86_64 host without Xcode, the Apple SDKs, or an installed
+//!    `aarch64-apple-darwin` rustup target; modifying rustup toolchains is out
+//!    of scope. Dependency resolution for the target succeeds (`cargo fetch
+//!    --target aarch64-apple-darwin` and `cargo tree --target
+//!    aarch64-apple-darwin`). Rust type-checking of the macOS modules is also
+//!    reproducible without touching toolchains by building std from the
+//!    installed `rust-src`:
+//!    `RUSTC_BOOTSTRAP=1 RUSTFLAGS='' cargo check --all-targets --target
+//!    aarch64-apple-darwin -Z build-std=std`
+//!    (`RUSTFLAGS=''` prevents a host `target-cpu=native` config from leaking
+//!    into the cross target.) This only emits metadata; it does **not** link
+//!    Apple frameworks or an `.app` bundle, nor execute on macOS. Linux
+//!    `cargo check`/`cargo test` only cover the
+//!    `cfg(not(target_os = "macos"))` stubs and pure-Rust modules. A native
+//!    macOS build (`cargo check`/`cargo test` with Xcode CLT) and runtime test
+//!    are still required.
+//! 2. **Runtime binding behavior is not verified:** the macOS code type-checks
+//!    against the pinned `objc2-*` crates, but whether `define_class!`'s
+//!    delegate is invoked with the expected sample buffers, whether the
+//!    permission block runs, toll-free `CFString -> &NSString` bridging and
+//!    `MLDictionaryFeatureProvider`/`MLFeatureProvider` coercions work at
+//!    runtime, and all framework behavior need execution on the MacBook.
 //! 3. **TCC camera permission:** a bundled `.app` needs
 //!    `NSCameraUsageDescription` in `Info.plist`; a bare CLI inherits the
 //!    terminal's camera grant. The permission request block waits on a channel

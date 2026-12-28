@@ -121,7 +121,7 @@ impl fmt::Display for CliError {
 
 impl std::error::Error for CliError {}
 
-/// Parse arguments excluding argv[0].
+/// Parse arguments excluding `argv[0]`.
 pub fn parse_args<I, S>(args: I) -> Result<CliCommand, CliError>
 where
     I: IntoIterator<Item = S>,

@@ -18,6 +18,7 @@
 #[cfg(target_os = "macos")]
 mod macos;
 
+#[cfg(not(target_os = "macos"))]
 use crate::config::CaptureConfig;
 use std::fmt;
 use std::sync::{Condvar, Mutex};

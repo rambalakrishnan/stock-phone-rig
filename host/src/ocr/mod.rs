@@ -23,7 +23,9 @@
 #[cfg(target_os = "macos")]
 mod macos;
 
+#[cfg(not(target_os = "macos"))]
 use crate::capture::Frame;
+#[cfg(not(target_os = "macos"))]
 use crate::config::OcrConfig;
 use std::fmt;
 use std::time::{Duration, Instant};

@@ -146,6 +146,20 @@ impl HostController {
         self.pending.len()
     }
 
+    /// Whether a tracked reliable command has received `AcceptedStarted` and
+    /// is waiting for its terminal `Event`.
+    pub fn pending_is_accepted(&self, seq: u32) -> Option<bool> {
+        self.pending
+            .get(&seq)
+            .map(|p| matches!(p.state, PendingState::AcceptedAwaitingTerminal))
+    }
+
+    /// Number of times a pending reliable command has been sent (initial send
+    /// plus same-seq retries).
+    pub fn pending_attempts(&self, seq: u32) -> Option<u32> {
+        self.pending.get(&seq).map(|p| p.attempts)
+    }
+
     pub fn overwritten_moves(&self) -> u64 {
         self.overwritten_moves
     }
@@ -322,7 +336,7 @@ impl HostController {
     }
 
     /// Apply an inbound ACK/Event/Status packet and return resulting events.
-    pub fn on_packet(&mut self, packet: Packet, now: Instant) -> Vec<ControllerEvent> {
+    pub fn on_packet(&mut self, packet: Packet, _now: Instant) -> Vec<ControllerEvent> {
         let mut events = Vec::new();
         match packet.body {
             Body::Ack(status) => {
@@ -336,9 +350,6 @@ impl HostController {
                         pending.state = PendingState::AcceptedAwaitingTerminal;
                         let body = pending.packet.body.clone();
                         let owns_engine = pending.owns_engine;
-                        self.pending.get_mut(&seq);
-                        // Drop borrow before mutating self fields.
-                        let _ = owns_engine;
                         if owns_engine {
                             match &body {
                                 Body::Down(cmd) => {
@@ -422,7 +433,6 @@ impl HostController {
                     self.down_seq = None;
                     self.down_session_id = None;
                 }
-                let _ = now;
                 events.push(ControllerEvent::Status(status));
             }
             _ => {
@@ -470,10 +480,12 @@ mod tests {
         let p1 = c.send_tap(tap(100, 200), t0).unwrap();
         assert_eq!(p1.seq, 1);
         assert_eq!(c.pending_count(), 1);
+        assert_eq!(c.pending_is_accepted(1), Some(false));
 
         let ev = c.on_packet(ack(1, AckStatus::AcceptedStarted), t0);
         assert_eq!(ev, vec![ControllerEvent::ReliableAccepted { seq: 1 }]);
         assert_eq!(c.active_seq(), Some(1));
+        assert_eq!(c.pending_is_accepted(1), Some(true));
 
         // Overlapping gesture is rejected host-side with active seq.
         assert_eq!(
@@ -503,9 +515,11 @@ mod tests {
         let t0 = Instant::now();
         let mut c = HostController::with_defaults();
         let p = c.send_tap(tap(10, 20), t0).unwrap();
+        assert_eq!(c.pending_attempts(p.seq), Some(1));
         assert!(c.retry_due(t0 + Duration::from_millis(99)).is_none());
         let retry = c.retry_due(t0 + Duration::from_millis(100)).unwrap();
         assert_eq!(retry, p);
+        assert_eq!(c.pending_attempts(p.seq), Some(2));
         assert_eq!(
             encode_packet(&retry).unwrap(),
             encode_packet(&p).unwrap()
@@ -515,6 +529,7 @@ mod tests {
         let _ = c.on_packet(ack(p.seq, AckStatus::AcceptedStarted), t0);
         let retry2 = c.retry_due(t0 + Duration::from_millis(200)).unwrap();
         assert_eq!(retry2.seq, p.seq);
+        assert_eq!(c.pending_attempts(p.seq), Some(3));
     }
 
     #[test]

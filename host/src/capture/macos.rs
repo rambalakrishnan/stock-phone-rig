@@ -29,9 +29,7 @@ use objc2_av_foundation::{
     AVCaptureVideoDataOutputSampleBufferDelegate, AVMediaType,
 };
 use objc2_core_foundation::CFString;
-use objc2_core_media::{
-    CMTime, CMTimeGetSeconds, CMVideoFormatDescriptionGetDimensions, CMSampleBuffer,
-};
+use objc2_core_media::{CMTime, CMVideoFormatDescriptionGetDimensions, CMSampleBuffer};
 use objc2_core_video::{
     kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_32BGRA, CVPixelBufferGetPixelFormatType,
 };
@@ -83,7 +81,7 @@ pub fn ensure_camera_permission() -> Result<(), CaptureError> {
     let tx = std::sync::Mutex::new(tx);
     // `requestAccessForMediaType:completionHandler:` takes a
     // `DynBlock<dyn Fn(Bool)>`; keep the block alive across the wait below.
-    let block: RcBlock<dyn Fn(Bool)> = RcBlock::new(move |granted: Bool| {
+    let block: RcBlock<dyn Fn(Bool) + 'static> = RcBlock::new(move |granted: Bool| {
         if let Ok(tx) = tx.lock() {
             let _ = tx.send(granted.as_bool());
         }
@@ -246,13 +244,13 @@ define_class!(
                     dropped.fetch_add(1, Ordering::Relaxed);
                     return;
                 };
-                let pixel_format = unsafe { CVPixelBufferGetPixelFormatType(&buffer) };
+                let pixel_format = CVPixelBufferGetPixelFormatType(&buffer);
                 if pixel_format != kCVPixelFormatType_32BGRA {
                     dropped.fetch_add(1, Ordering::Relaxed);
                     return;
                 }
                 let pts = unsafe { sample_buffer.presentation_time_stamp() };
-                let secs = unsafe { CMTimeGetSeconds(pts) };
+                let secs = unsafe { pts.seconds() };
                 let timestamp = if secs.is_finite() && secs >= 0.0 {
                     Duration::from_secs_f64(secs)
                 } else {

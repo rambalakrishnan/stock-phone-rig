@@ -194,7 +194,7 @@ impl CoreMlModel {
 
         // Preferred: image / CVPixelBuffer output from the MIL resample op.
         if let Some(buffer) = unsafe { value.imageBufferValue() } {
-            let out_frame = Frame::from_pixel_buffer(buffer, Duration::ZERO);
+            let out_frame = Frame::from_pixel_buffer(buffer.into(), Duration::ZERO);
             if out_frame.width() != out_width || out_frame.height() != out_height {
                 return Err(MlError::WrongOutputType(format!(
                     "pixel buffer output is {}x{}, expected {out_width}x{out_height}",

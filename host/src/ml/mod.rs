@@ -23,6 +23,7 @@
 mod macos;
 
 use crate::capture::Frame;
+#[cfg(not(target_os = "macos"))]
 use crate::config::MlConfig;
 use std::fmt;
 
@@ -115,6 +116,11 @@ pub struct CoreMlModel {
 #[cfg(not(target_os = "macos"))]
 impl CoreMlModel {
     pub fn load(config: &MlConfig) -> Result<Self, MlError> {
+        if config.warp_model_path.is_none() {
+            return Err(MlError::ModelLoad(
+                "ml.warp_model_path is not configured".into(),
+            ));
+        }
         Ok(Self {
             config: config.clone(),
         })
@@ -176,12 +182,21 @@ mod tests {
 
     #[cfg(not(target_os = "macos"))]
     #[test]
-    fn stub_model_loads_without_framework_and_predict_is_unsupported() {
+    fn stub_model_load_matches_missing_path_error_and_accepts_configured_path() {
+        use std::path::PathBuf;
+
         let config = MlConfig::default();
-        let model = CoreMlModel::load(&config).unwrap();
-        assert_eq!(model.config().warp_model_path, None);
-        // predict_warp returns UnsupportedPlatform before touching Frame, but
-        // Frame cannot be constructed on non-macOS; error path is covered by
-        // the returned error contract in the stub implementation.
+        assert!(matches!(
+            CoreMlModel::load(&config),
+            Err(MlError::ModelLoad(_))
+        ));
+
+        let mut with_path = MlConfig::default();
+        with_path.warp_model_path = Some(PathBuf::from("/tmp/warp.mlmodelc"));
+        let model = CoreMlModel::load(&with_path).unwrap();
+        assert_eq!(
+            model.config().warp_model_path,
+            Some(PathBuf::from("/tmp/warp.mlmodelc"))
+        );
     }
 }
