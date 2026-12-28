@@ -298,6 +298,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "protocol"
+version = "0.1.0"
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -321,6 +325,7 @@ dependencies = [
  "objc2-core-video",
  "objc2-foundation",
  "objc2-vision",
+ "protocol",
  "serde",
  "serde_json",
 ]

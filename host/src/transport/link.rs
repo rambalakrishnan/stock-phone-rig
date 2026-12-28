@@ -9,14 +9,16 @@
 //!   central support is not implemented; methods return
 //!   [`LinkError::Unsupported`].
 
-use crate::transport::codec::{FeedResult, StreamDecoder};
-use crate::transport::protocol::{
-    encode_packet, Packet, ProtocolError, BLE_MIN_MTU_PAYLOAD, MAX_FRAME_LEN, MAX_PAYLOAD,
+use protocol::{
+    Packet, ProtocolError, StreamParser, MAX_PAYLOAD, MAX_WIRE_FRAME_LEN,
 };
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
+
+/// Smallest BLE ATT payload (ATT MTU 23 minus the 3-byte ATT header).
+pub const BLE_MIN_MTU_PAYLOAD: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkKind {
@@ -53,7 +55,7 @@ impl fmt::Display for LinkError {
             Self::Io(err) => write!(f, "transport I/O error: {err}"),
             Self::UnsupportedBaud(baud) => write!(f, "unsupported serial baud rate {baud}"),
             Self::FrameTooLarge(n) => {
-                write!(f, "frame of {n} bytes exceeds maximum {MAX_FRAME_LEN}")
+                write!(f, "frame of {n} bytes exceeds maximum {MAX_WIRE_FRAME_LEN}")
             }
             Self::Protocol(err) => write!(f, "protocol encode error: {err}"),
         }
@@ -94,21 +96,21 @@ pub trait ControlLink {
     fn recv(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, LinkError>;
 }
 
-/// Encode and send one packet.
+/// Encode one shared-protocol packet (COBS frame + delimiter) and send it.
 pub fn send_packet(link: &mut dyn ControlLink, packet: &Packet) -> Result<(), LinkError> {
-    let frame = encode_packet(packet)?;
+    let frame = packet.to_wire()?;
     link.send(&frame)
 }
 
-/// Receive one chunk (if any) and feed it to `decoder`.
+/// Receive one chunk (if any) and feed it to the shared `StreamParser`.
 pub fn poll_packets(
     link: &mut dyn ControlLink,
-    decoder: &mut StreamDecoder,
+    parser: &mut StreamParser,
     timeout: Duration,
-) -> Result<FeedResult, LinkError> {
+) -> Result<Vec<Result<Packet, ProtocolError>>, LinkError> {
     match link.recv(timeout)? {
-        Some(bytes) => Ok(decoder.push(&bytes)),
-        None => Ok(FeedResult::default()),
+        Some(bytes) => Ok(parser.push(&bytes)),
+        None => Ok(Vec::new()),
     }
 }
 
@@ -151,14 +153,14 @@ impl ControlLink for LoopbackLink {
         LinkCapabilities {
             kind: LinkKind::Loopback,
             mtu: MAX_PAYLOAD,
-            max_frame: MAX_FRAME_LEN,
+            max_frame: MAX_WIRE_FRAME_LEN,
             reliable: true,
             encrypted: true,
         }
     }
 
     fn send(&mut self, bytes: &[u8]) -> Result<(), LinkError> {
-        if bytes.len() > MAX_FRAME_LEN {
+        if bytes.len() > MAX_WIRE_FRAME_LEN {
             return Err(LinkError::FrameTooLarge(bytes.len()));
         }
         let mut queue = self
@@ -231,7 +233,7 @@ fn configure_serial(fd: std::os::unix::io::RawFd, baud: u32) -> Result<(), LinkE
 }
 
 /// Unix termios byte-stream link. Sending writes one protocol frame; receiving
-/// returns raw chunks (feed them to [`StreamDecoder`]).
+/// returns raw chunks (feed them to [`protocol::StreamParser`]).
 #[cfg(unix)]
 pub struct SerialLink {
     file: std::fs::File,
@@ -255,7 +257,7 @@ impl SerialLink {
             capabilities: LinkCapabilities {
                 kind: LinkKind::Serial,
                 mtu: 64,
-                max_frame: MAX_FRAME_LEN,
+                max_frame: MAX_WIRE_FRAME_LEN,
                 reliable: true,
                 encrypted: false,
             },
@@ -271,7 +273,7 @@ impl ControlLink for SerialLink {
 
     fn send(&mut self, bytes: &[u8]) -> Result<(), LinkError> {
         use std::io::Write;
-        if bytes.len() > MAX_FRAME_LEN {
+        if bytes.len() > MAX_WIRE_FRAME_LEN {
             return Err(LinkError::FrameTooLarge(bytes.len()));
         }
         self.file.write_all(bytes)?;
@@ -351,7 +353,7 @@ impl ControlLink for SerialLink {
         LinkCapabilities {
             kind: LinkKind::Serial,
             mtu: 64,
-            max_frame: MAX_FRAME_LEN,
+            max_frame: MAX_WIRE_FRAME_LEN,
             reliable: true,
             encrypted: false,
         }
@@ -403,7 +405,7 @@ impl ControlLink for BleGattLink {
         LinkCapabilities {
             kind: LinkKind::BleGatt,
             mtu: BLE_MIN_MTU_PAYLOAD,
-            max_frame: MAX_FRAME_LEN,
+            max_frame: MAX_WIRE_FRAME_LEN,
             reliable: false,
             encrypted: false,
         }
@@ -425,35 +427,28 @@ impl ControlLink for BleGattLink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::protocol::{AckStatus, Body, TapCmd};
+    use protocol::{Coord, Status};
+
+    fn coord(value: u16) -> Coord {
+        Coord::new(value).unwrap()
+    }
 
     #[test]
     fn loopback_roundtrips_encoded_packets() {
         let (mut a, mut b) = LoopbackLink::pair();
-        let packet = Packet {
-            seq: 42,
-            body: Body::Tap(TapCmd {
-                x: 1000,
-                y: 2000,
-                duration_ms: 60,
-            }),
-        };
+        let packet = Packet::tap(42, coord(1000), coord(2000), 60);
         send_packet(&mut a, &packet).unwrap();
 
-        let mut decoder = StreamDecoder::new();
-        let got = poll_packets(&mut b, &mut decoder, Duration::from_millis(100)).unwrap();
-        assert_eq!(got.packets, vec![packet]);
-        assert_eq!(got.discarded_bytes, 0);
+        let mut parser = StreamParser::new();
+        let got = poll_packets(&mut b, &mut parser, Duration::from_millis(100)).unwrap();
+        assert_eq!(got, vec![Ok(packet.clone())]);
 
         // Reverse direction.
-        let ack = Packet {
-            seq: 42,
-            body: Body::Ack(AckStatus::AcceptedStarted),
-        };
+        let ack = Packet::ack(42, Status::AcceptedStarted, 0);
         send_packet(&mut b, &ack).unwrap();
-        let mut decoder_a = StreamDecoder::new();
-        let got_ack = poll_packets(&mut a, &mut decoder_a, Duration::from_millis(100)).unwrap();
-        assert_eq!(got_ack.packets, vec![ack]);
+        let mut parser_a = StreamParser::new();
+        let got_ack = poll_packets(&mut a, &mut parser_a, Duration::from_millis(100)).unwrap();
+        assert_eq!(got_ack, vec![Ok(ack)]);
     }
 
     #[test]
@@ -467,8 +462,8 @@ mod tests {
     #[test]
     fn loopback_rejects_oversized_frames() {
         let (mut a, _b) = LoopbackLink::pair();
-        let err = a.send(&vec![0u8; MAX_FRAME_LEN + 1]).unwrap_err();
-        assert!(matches!(err, LinkError::FrameTooLarge(n) if n == MAX_FRAME_LEN + 1));
+        let err = a.send(&vec![0u8; MAX_WIRE_FRAME_LEN + 1]).unwrap_err();
+        assert!(matches!(err, LinkError::FrameTooLarge(n) if n == MAX_WIRE_FRAME_LEN + 1));
     }
 
     #[test]
@@ -481,7 +476,7 @@ mod tests {
         let caps = link.capabilities();
         assert_eq!(caps.kind, LinkKind::BleGatt);
         assert_eq!(caps.mtu, BLE_MIN_MTU_PAYLOAD);
-        assert_eq!(caps.max_frame, MAX_FRAME_LEN);
+        assert_eq!(caps.max_frame, MAX_WIRE_FRAME_LEN);
         assert!(!caps.reliable);
         assert!(matches!(link.send(&[1, 2, 3]), Err(LinkError::Unsupported(_))));
         assert!(matches!(
