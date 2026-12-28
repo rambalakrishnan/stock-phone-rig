@@ -1,0 +1,59 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  protocol-vision:
+    name: Protocol and vision crates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test protocol crate
+        run: cargo test --manifest-path protocol/Cargo.toml
+      - name: Test vision crate
+        run: cargo test --manifest-path vision/Cargo.toml
+
+  macos-host:
+    name: macOS host build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: host -> target
+      - name: Build host release
+        run: cargo build --manifest-path host/Cargo.toml --release
+      - name: Run host tests
+        run: cargo test --manifest-path host/Cargo.toml --release
+
+  esp32s3-firmware:
+    name: ESP32-S3 firmware build
+    runs-on: ubuntu-latest
+    env:
+      ESP_IDF_VERSION: v6.1
+      ESP_IDF_TOOLS_INSTALL_DIR: global
+    steps:
+      - uses: actions/checkout@v4
+      - uses: esp-rs/xtensa-toolchain@v1.6
+        with:
+          default: true
+          buildtargets: esp32s3
+          ldproxy: true
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: firmware -> target
+      - name: Build firmware release
+        run: cargo build --manifest-path firmware/Cargo.toml --release
