@@ -1,0 +1,12 @@
+[package]
+name = "rig-asahi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+kodecs-v4l = "0.4"
+
+[lib]
+path = "src/lib.rs"

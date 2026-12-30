@@ -27,6 +27,24 @@ jobs:
         working-directory: vision
         run: cargo test
 
+  rig-asahi:
+    name: Asahi capture crate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rig-asahi -> target
+      - name: Test Asahi capture crate
+        working-directory: rig-asahi
+        run: cargo test
+      - name: Check aarch64 target
+        working-directory: rig-asahi
+        run: cargo check --target aarch64-unknown-linux-gnu
+
   macos-host:
     name: macOS host build
     runs-on: macos-latest
