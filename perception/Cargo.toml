@@ -1,0 +1,10 @@
+[package]
+name = "perception"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png", "pnm"] }
+vision = { path = "../vision" }

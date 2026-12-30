@@ -6,7 +6,11 @@ license = "MIT"
 
 [dependencies]
 anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png", "pnm"] }
 kodecs-v4l = "0.4"
+ocrs = { version = "0.14", default-features = false, features = ["onnx"] }
+perception = { path = "../perception" }
+rten = "0.28"
 
 [lib]
 path = "src/lib.rs"

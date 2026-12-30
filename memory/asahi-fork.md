@@ -65,6 +65,17 @@ cargo run --release -- dump --out /tmp/clip.nv12 --frames 10 --ppm-first /tmp/fr
 
 Send `/tmp/frame.ppm` (or converted PNG) and `probe` output; confirm camera view/OCR resolution before building the shadow perception pipeline.
 
+## Screen-quad + shadow OCR milestone (2026-12-30)
+
+- Added `perception/` crate: classical screen-quad detector (display-color mask → 8px active blocks → largest 8-connected component → convex hull → 4-corner simplification), quad padding, homography rectification through `vision/`, bilinear sampling, and overlay drawing.
+- Added `rig-asahi rectify` and `rig-asahi shadow`:
+  - `shadow --input frame.png --out-dir DIR` writes `overlay.png`, `rectified.png` (default 960x444), `shadow.txt`, and OCR output (`ocr.txt`, `ocr_numeric.txt`).
+  - `--quad x1,y1,x2,y2,x3,y3,x4,y4` overrides automatic detection; `--pad 0.015` default; `--no-ocr` skips OCR.
+- OCR backend: prefer `ocrs` crate (pure Rust `rten`, 12MB ONNX models in `~/.cache/ocrs`); falls back to Tesseract if installed. Run `rig-asahi/fetch-models.sh` once to download models.
+- Sample result on `frame.png` (1280x720 Asahi camera, Hay Day farm): raw quad `(311,260) (966,256) (983,607) (251,591)`; rectified 960x444 produced clear HUD/game view. `ocrs` full-frame text included `A2123`, `434`, `909`, `1050/2000`; Tesseract full-frame/ROI baseline is much noisier on the stylized game font.
+- Known limitation: game font/outlines reduce OCR accuracy; `ocr_numeric.txt` still contains noise; next step is HUD ROI extraction + tiny digit CRNN/template model trained from labeled frames (Apple Vision on M5 can bootstrap labels).
+- Models/samples privacy: `frame.png`/`frame.ppm` are local only (ignored in git); do not commit frames showing the user/room.
+
 ## Next fork work
 
 1. Validate camera placement/frame quality at 720p; test phone screen fill and OCR feasibility.

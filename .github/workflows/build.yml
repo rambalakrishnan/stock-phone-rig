@@ -26,6 +26,9 @@ jobs:
       - name: Test vision crate
         working-directory: vision
         run: cargo test
+      - name: Test perception crate
+        working-directory: perception
+        run: cargo test
 
   rig-asahi:
     name: Asahi capture crate

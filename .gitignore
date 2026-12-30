@@ -18,3 +18,7 @@ firmware/compile_commands.json
 # Local logs / scratch
 *.log
 *.tmp
+*.nv12
+/frame.png
+/frame.ppm
+/sample_frames/
