@@ -70,6 +70,7 @@ jobs:
     env:
       ESP_IDF_VERSION: v6.1
       ESP_IDF_TOOLS_INSTALL_DIR: global
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: esp-rs/xtensa-toolchain@v1.6
