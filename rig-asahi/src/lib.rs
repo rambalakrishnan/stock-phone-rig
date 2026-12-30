@@ -37,6 +37,25 @@ pub fn nv12_to_rgb24(
     out
 }
 
+/// Compute mean/min/max luma from the NV12 Y plane.
+pub fn nv12_luma_stats(data: &[u8], width: usize, height: usize, y_stride: usize) -> (f64, u8, u8) {
+    let needed = y_stride * height;
+    assert!(data.len() >= needed, "NV12 Y plane too small");
+    let mut sum = 0u64;
+    let mut min = 255u8;
+    let mut max = 0u8;
+    for row in 0..height {
+        let start = row * y_stride;
+        for &y in &data[start..start + width] {
+            sum += y as u64;
+            min = min.min(y);
+            max = max.max(y);
+        }
+    }
+    let mean = sum as f64 / (width * height) as f64;
+    (mean, min, max)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,5 +70,14 @@ mod tests {
         assert_eq!(&rgb[3..6], &[255, 255, 255]);
         assert_eq!(&rgb[6..9], &[0, 0, 0]);
         assert_eq!(&rgb[9..12], &[255, 255, 255]);
+    }
+
+    #[test]
+    fn computes_luma_stats() {
+        let data = [16, 235, 16, 235, 128, 128];
+        let (mean, min, max) = nv12_luma_stats(&data, 2, 2, 2);
+        assert_eq!(min, 16);
+        assert_eq!(max, 235);
+        assert!((mean - 125.5).abs() < 1e-9);
     }
 }

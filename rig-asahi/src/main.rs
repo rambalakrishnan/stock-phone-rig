@@ -7,7 +7,7 @@ use anyhow::{bail, Context, Result};
 use kodecs_v4l::framesize::FrameSizeEnum;
 use kodecs_v4l::io::mmap::Stream as MmapStream;
 use kodecs_v4l::{Device, Format, FourCC};
-use rig_asahi::nv12_to_rgb24;
+use rig_asahi::{nv12_luma_stats, nv12_to_rgb24};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::num::NonZeroU32;
@@ -17,11 +17,12 @@ const DEFAULT_DEVICE: &str = "/dev/video0";
 const DEFAULT_WIDTH: u32 = 1280;
 const DEFAULT_HEIGHT: u32 = 720;
 const DEFAULT_FRAMES: u32 = 10;
+const DEFAULT_WARMUP: u32 = 15;
 
 fn usage() -> &'static str {
     "usage:
   rig-asahi probe [--device /dev/video0]
-  rig-asahi dump [--device /dev/video0] --out FILE.nv12 [--frames 10] [--width 1280] [--height 720] [--ppm-first FILE.ppm]
+  rig-asahi dump [--device /dev/video0] --out FILE.nv12 [--frames 10] [--width 1280] [--height 720] [--warmup 15] [--ppm-first FILE.ppm] [--ppm-index 0]
 "
 }
 
@@ -36,7 +37,9 @@ enum Command {
         frames: u32,
         width: u32,
         height: u32,
+        warmup: u32,
         ppm_first: Option<String>,
+        ppm_index: u32,
     },
 }
 
@@ -56,7 +59,9 @@ where
     let mut frames = DEFAULT_FRAMES;
     let mut width = DEFAULT_WIDTH;
     let mut height = DEFAULT_HEIGHT;
+    let mut warmup = DEFAULT_WARMUP;
     let mut ppm_first = None;
+    let mut ppm_index = 0u32;
 
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -83,8 +88,22 @@ where
                     .parse()
                     .context("--height must be a positive integer")?;
             }
+            "--warmup" => {
+                warmup = iter
+                    .next()
+                    .context("--warmup requires a number")?
+                    .parse()
+                    .context("--warmup must be a non-negative integer")?;
+            }
             "--ppm-first" => {
                 ppm_first = Some(iter.next().context("--ppm-first requires a path")?);
+            }
+            "--ppm-index" => {
+                ppm_index = iter
+                    .next()
+                    .context("--ppm-index requires a number")?
+                    .parse()
+                    .context("--ppm-index must be a non-negative integer")?;
             }
             "-h" | "--help" => {
                 print!("{}", usage());
@@ -106,7 +125,9 @@ where
             frames,
             width,
             height,
+            warmup,
             ppm_first,
+            ppm_index,
         }),
         _ => bail!("unknown command `{cmd}`\n{}", usage()),
     }
@@ -155,8 +176,13 @@ fn dump(
     frames: u32,
     width: u32,
     height: u32,
+    warmup: u32,
     ppm_first: Option<&str>,
+    ppm_index: u32,
 ) -> Result<()> {
+    if ppm_index >= frames {
+        bail!("--ppm-index {ppm_index} is outside the {frames} saved frame(s)");
+    }
     let dev = Device::with_path(device_path)
         .with_context(|| format!("open V4L2 device {device_path}"))?;
 
@@ -185,17 +211,29 @@ fn dump(
     )
     .context("create MMAP capture stream")?;
 
+    for _ in 0..warmup {
+        let _ = stream.next_frame().context("dequeue warmup frame")?;
+    }
+    if warmup > 0 {
+        println!("discarded {warmup} warmup frame(s)");
+    }
+
     for i in 0..frames {
         let (buf, meta) = stream.next_frame().context("dequeue frame")?;
+        let (luma_mean, luma_min, luma_max) = nv12_luma_stats(
+            buf,
+            format.width as usize,
+            format.height as usize,
+            format.stride as usize,
+        );
         writer.write_all(buf).context("write raw NV12 frame")?;
-        if i == 0 {
-            println!(
-                "frame 0: bytes={} seq={} timestamp={} flags={:?}",
-                buf.len(),
-                meta.sequence,
-                meta.timestamp,
-                meta.flags
-            );
+        println!(
+            "frame {i}: bytes={} luma_mean={luma_mean:.1} min={luma_min} max={luma_max} seq={} timestamp={}",
+            buf.len(),
+            meta.sequence,
+            meta.timestamp
+        );
+        if i == ppm_index {
             if let Some(ppm_path) = ppm_first {
                 let rgb = nv12_to_rgb24(
                     buf,
@@ -212,14 +250,6 @@ fn dump(
                 ppm.flush()?;
                 println!("wrote {ppm_path}");
             }
-        } else if i + 1 == frames {
-            println!(
-                "last frame {}: bytes={} seq={} timestamp={}",
-                i,
-                buf.len(),
-                meta.sequence,
-                meta.timestamp
-            );
         }
     }
     writer.flush()?;
@@ -237,7 +267,18 @@ fn main() -> Result<()> {
             frames,
             width,
             height,
+            warmup,
             ppm_first,
-        } => dump(&device, &out, frames, width, height, ppm_first.as_deref()),
+            ppm_index,
+        } => dump(
+            &device,
+            &out,
+            frames,
+            width,
+            height,
+            warmup,
+            ppm_first.as_deref(),
+            ppm_index,
+        ),
     }
 }
