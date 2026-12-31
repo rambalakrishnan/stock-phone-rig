@@ -1,0 +1,64 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  rig-asahi-arm64:
+    name: Build rig-asahi aarch64 tarball
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rig-asahi -> target
+      - name: Build release binary
+        working-directory: rig-asahi
+        run: cargo build --release
+      - name: Download OCR models
+        working-directory: rig-asahi
+        env:
+          OCRS_MODELS_DIR: ${{ github.workspace }}/stage/models
+        run: |
+          set -euo pipefail
+          bash fetch-models.sh
+          ls -lh "$OCRS_MODELS_DIR"
+      - name: Package tarball
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME}"
+          if [[ "$version" != v* ]]; then
+            version="main-${GITHUB_SHA::8}"
+          fi
+          pkg="rig-asahi-${version}-aarch64-linux"
+          mkdir -p "dist/${pkg}/models"
+          cp rig-asahi/target/release/rig-asahi "dist/${pkg}/"
+          cp rig-asahi/README.md rig-asahi/fetch-models.sh "dist/${pkg}/"
+          cp stage/models/text-detection.onnx stage/models/text-recognition.onnx "dist/${pkg}/models/"
+          (cd "dist/${pkg}/models" && sha256sum text-detection.onnx text-recognition.onnx > SHA256SUMS)
+          tar -C dist -czf "dist/${pkg}.tar.gz" "${pkg}"
+          (cd dist && sha256sum "${pkg}.tar.gz" > "${pkg}.tar.gz.sha256")
+          ls -lh dist
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rig-asahi-aarch64-linux
+          path: |
+            dist/rig-asahi-*.tar.gz
+            dist/rig-asahi-*.tar.gz.sha256
+          if-no-files-found: error
+      - name: Publish GitHub release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/rig-asahi-*.tar.gz
+            dist/rig-asahi-*.tar.gz.sha256
+          generate_release_notes: true

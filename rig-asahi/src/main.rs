@@ -418,6 +418,16 @@ fn ocrs_models_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("OCRS_MODELS_DIR") {
         return PathBuf::from(dir);
     }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let bundled = dir.join("models");
+            if bundled.join("text-detection.onnx").is_file()
+                && bundled.join("text-recognition.onnx").is_file()
+            {
+                return bundled;
+            }
+        }
+    }
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
