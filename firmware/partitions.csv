@@ -1,0 +1,6 @@
+# Name,   Type, SubType, Offset,  Size, Flags
+# Matches CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE in sdkconfig.defaults.
+# Bootloader is at 0x0, partition table at 0x8000, factory app at 0x10000.
+nvs,      data, nvs,     ,        0x6000,
+phy_init, data, phy,     ,        0x1000,
+factory,  app,  factory, ,        1500K,

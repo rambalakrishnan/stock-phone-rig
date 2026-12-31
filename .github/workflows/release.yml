@@ -58,16 +58,68 @@ jobs:
             dist/rig-asahi-*.tar.gz
             dist/rig-asahi-*.tar.gz.sha256
           if-no-files-found: error
-      - name: Publish GitHub release assets
+
+  firmware-esp32s3:
+    name: Build ESP32-S3 firmware image
+    runs-on: ubuntu-latest
+    env:
+      ESP_IDF_VERSION: v6.1
+      ESP_IDF_TOOLS_INSTALL_DIR: global
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: esp-rs/xtensa-toolchain@v1.6
+        with:
+          default: true
+          buildtargets: esp32s3
+          ldproxy: true
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: firmware -> target
+      - name: Build firmware release
+        working-directory: firmware
+        run: cargo build --release
+      - name: Export merged flashable image
+        working-directory: firmware
+        run: |
+          set -euo pipefail
+          ELF="target/xtensa-esp32s3-espidf/release/hayday-rig-firmware"
+          test -f "$ELF"
+          find target -maxdepth 3 -type f \( -name 'hayday-rig-firmware' -o -name '*.bin' \) -printf '%p %s bytes\n' | sort || true
+          bash export-image.sh "$ELF" "$GITHUB_WORKSPACE/dist/hayday-rig-firmware-esp32s3.bin"
+          (cd "$GITHUB_WORKSPACE/dist" && sha256sum hayday-rig-firmware-esp32s3.bin > hayday-rig-firmware-esp32s3.bin.sha256)
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hayday-rig-firmware-esp32s3
+          path: |
+            dist/hayday-rig-firmware-esp32s3.bin
+            dist/hayday-rig-firmware-esp32s3.bin.sha256
+          if-no-files-found: error
+
+  publish-release-assets:
+    name: Publish release assets
+    needs: [rig-asahi-arm64, firmware-esp32s3]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: List release files
+        run: ls -lh dist
+      - name: Publish tagged release assets
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/rig-asahi-*.tar.gz
             dist/rig-asahi-*.tar.gz.sha256
+            dist/hayday-rig-firmware-esp32s3.bin
+            dist/hayday-rig-firmware-esp32s3.bin.sha256
           generate_release_notes: true
-
-      - name: Update rolling main prerelease (stable-name tarball)
+      - name: Update rolling main prerelease
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
@@ -75,7 +127,9 @@ jobs:
           name: main-latest
           prerelease: true
           make_latest: false
-          body: Rolling prebuilt rig-asahi tarball from the latest main commit.
+          body: Rolling prebuilt rig-asahi tarball and ESP32-S3 firmware image from the latest main commit.
           files: |
             dist/rig-asahi-aarch64-linux.tar.gz
             dist/rig-asahi-aarch64-linux.tar.gz.sha256
+            dist/hayday-rig-firmware-esp32s3.bin
+            dist/hayday-rig-firmware-esp32s3.bin.sha256

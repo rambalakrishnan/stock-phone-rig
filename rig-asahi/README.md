@@ -29,7 +29,7 @@ Version-pinned tarballs (`rig-asahi-v0.1.0-aarch64-linux.tar.gz`) also extract w
 ~/.local/bin/rig-asahi shadow --input frame.ppm --out-dir /tmp/shadow
 ```
 
-Outputs: `overlay.png` (detected quad), `rectified.png` (960x444 by default), `shadow.txt`, `ocr.txt`, `ocr_numeric.txt`, and `hud.json` (structured HUD fields when the bundled OCR models are available).
+Outputs: `overlay.png` (detected quad), `rectified.png` (960x444 by default), `shadow.txt`, `ocr.txt`, `ocr_numeric.txt`, and `hud.json` (structured HUD fields). Admission is strict: the detected quad must pass geometry/aspect/size checks (including no border-touching room blobs), and at least two independent HUD fields must parse. If admission fails, stale image/OCR outputs are removed and only `shadow.txt` is written with `valid=false` and the rejection reason.
 
 `hud.json` extracts HUD values using fixed normalized ROIs on the rectified frame: `coins`, `diamonds`, `tokens`, `level`, and `capacity.used` / `capacity.total`, plus the raw OCR strings under `raw`. Each ROI is cropped and upscaled 2x before OCR so nearby icons are not mistaken for digits.
 
@@ -38,6 +38,29 @@ Options:
 - `--pad 0.015` expand the detected quad outward to retain HUD edges.
 - `--width`, `--height` change the rectified canvas (default 960x444).
 - `--no-ocr` stop after rectification.
+
+### Live shadow watch (camera → JSONL journal)
+
+```bash
+~/.local/bin/rig-asahi watch --out-dir /tmp/watch --interval-ms 1000
+```
+
+`watch` reads direct V4L2 NV12 frames, applies the same screen admission and
+rectification, runs ROI HUD OCR, then requires three consecutive frames in a
+sliding window to agree on each field (`HudStabilizer`). It appends one JSON
+object per sampled frame to `observations.jsonl`:
+
+```json
+{"ts_unix_ms":1798697897156,"frame":5,"valid":false,"reason":"no_screen","screen":"unknown","settled":false,"quad":null,"hud":null,"agreement":null}
+```
+
+Valid records carry the padded quad, compact `hud` object, and per-field
+`agreement`; `settled` is true only when the whole 3-frame window agrees. The
+stabilizer resets on any invalid frame so stale state cannot carry forward.
+Debug `overlay.png`, `rectified.png`, `hud.json`, and `latest.txt` are written
+only for valid frames; invalid frames never emit image artifacts. No continuous
+video is recorded. Options: `--device /dev/video0`, `--width 1280`,
+`--height 720`, `--warmup 15`, `--interval-ms 1000`, `--max-observations N`.
 
 ### Capture from the built-in M1 camera
 
@@ -63,7 +86,7 @@ The release tarball bundles `models/text-detection.onnx` and `models/text-recogn
 ./fetch-models.sh   # downloads to ~/.cache/ocrs
 ```
 
-`OCRS_MODELS_DIR` overrides the model directory. If ocrs models are unavailable, `shadow` falls back to Tesseract when installed.
+`OCRS_MODELS_DIR` overrides the model directory. The bundled OCR engine is required for `shadow`/`watch`; run `fetch-models.sh` if models are missing.
 
 ## Build
 
