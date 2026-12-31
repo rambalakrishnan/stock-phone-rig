@@ -4,7 +4,7 @@ Asahi M1/Linux capture, screen-quad rectification, and shadow OCR binary for the
 
 ## Download and run
 
-Releases include a stable-name tarball (`rig-asahi-aarch64-linux.tar.gz`) with a constant top-level directory `rig-asahi/`. Install it once into a fixed location; future releases overwrite the same directory.
+Releases include a stable-name tarball (`rig-asahi-aarch64-linux.tar.gz`) with a constant top-level directory `rig-asahi/`. Install it once into a fixed location; future releases overwrite the same directory. No local cargo build is needed.
 
 ```bash
 TARBALL=rig-asahi-aarch64-linux.tar.gz
@@ -15,6 +15,12 @@ ln -sf ~/.local/rig-asahi/rig-asahi ~/.local/bin/rig-asahi
 ~/.local/bin/rig-asahi --help
 ```
 
+For the latest main build before the next version tag, use the rolling prerelease:
+
+```bash
+curl -fLO "https://github.com/rambalakrishnan/stock-phone-rig/releases/download/main-latest/$TARBALL"
+```
+
 Version-pinned tarballs (`rig-asahi-v0.1.0-aarch64-linux.tar.gz`) also extract with `--strip-components=1 -C ~/.local/rig-asahi`; older tarballs including v0.1.0 use the same command. OCR models are bundled in `models/`.
 
 ### Shadow OCR from an image
@@ -23,7 +29,9 @@ Version-pinned tarballs (`rig-asahi-v0.1.0-aarch64-linux.tar.gz`) also extract w
 ~/.local/bin/rig-asahi shadow --input frame.ppm --out-dir /tmp/shadow
 ```
 
-Outputs: `overlay.png` (detected quad), `rectified.png` (960x444 by default), `shadow.txt`, `ocr.txt`, `ocr_numeric.txt`.
+Outputs: `overlay.png` (detected quad), `rectified.png` (960x444 by default), `shadow.txt`, `ocr.txt`, `ocr_numeric.txt`, and `hud.json` (structured HUD fields when the bundled OCR models are available).
+
+`hud.json` extracts HUD values using fixed normalized ROIs on the rectified frame: `coins`, `diamonds`, `tokens`, `level`, and `capacity.used` / `capacity.total`, plus the raw OCR strings under `raw`. Each ROI is cropped and upscaled 2x before OCR so nearby icons are not mistaken for digits.
 
 Options:
 - `--quad x1,y1,x2,y2,x3,y3,x4,y4` override automatic screen detection.

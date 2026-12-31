@@ -66,3 +66,16 @@ jobs:
             dist/rig-asahi-*.tar.gz
             dist/rig-asahi-*.tar.gz.sha256
           generate_release_notes: true
+
+      - name: Update rolling main prerelease (stable-name tarball)
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: main-latest
+          name: main-latest
+          prerelease: true
+          make_latest: false
+          body: Rolling prebuilt rig-asahi tarball from the latest main commit.
+          files: |
+            dist/rig-asahi-aarch64-linux.tar.gz
+            dist/rig-asahi-aarch64-linux.tar.gz.sha256

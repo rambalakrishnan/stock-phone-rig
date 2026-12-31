@@ -3,17 +3,18 @@
 //! Uses direct V4L2 on the current Asahi `apple-isp` single-node NV12 capture
 //! device (`/dev/video0`). No libcamera, PipeWire, or GStreamer dependency.
 
+mod hud;
+
 use anyhow::{bail, Context, Result};
+use hud::OcrEngineHandle;
 use kodecs_v4l::framesize::FrameSizeEnum;
 use kodecs_v4l::io::mmap::Stream as MmapStream;
 use kodecs_v4l::{Device, Format, FourCC};
-use ocrs::{ImageSource, OcrEngine, OcrEngineParams};
 use perception::{
     detect_screen_quad, draw_quad_overlay, load_rgb, pad_quad, rectify_screen, save_rgb, Image,
     Point2, Quad, ScreenDetection,
 };
 use rig_asahi::{nv12_luma_stats, nv12_to_rgb24};
-use rten::Model;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::io::{BufWriter, Write};
@@ -447,6 +448,10 @@ fn run_ocr_auto(image: &Image, image_path: &Path, out_dir: &Path) -> Result<()> 
         .map(|o| o.status.success())
         .unwrap_or(false);
     if has_tesseract {
+        let hud_path = out_dir.join("hud.json");
+        if hud_path.exists() {
+            let _ = std::fs::remove_file(hud_path);
+        }
         return run_tesseract(image_path, out_dir);
     }
     bail!(
@@ -456,35 +461,9 @@ fn run_ocr_auto(image: &Image, image_path: &Path, out_dir: &Path) -> Result<()> 
 }
 
 fn run_ocrs(image: &Image, det_path: &Path, rec_path: &Path, out_dir: &Path) -> Result<()> {
-    let detection = Model::load_file(det_path)
-        .with_context(|| format!("load OCR detection model {}", det_path.display()))?;
-    let recognition = Model::load_file(rec_path)
-        .with_context(|| format!("load OCR recognition model {}", rec_path.display()))?;
-    let engine = OcrEngine::new(OcrEngineParams {
-        detection_model: Some(detection),
-        recognition_model: Some(recognition),
-        ..Default::default()
-    })
-    .map_err(|e| anyhow::anyhow!("create ocrs engine: {e}"))?;
-    let source = ImageSource::from_bytes(image.as_raw(), (image.width(), image.height()))
-        .map_err(|e| anyhow::anyhow!("prepare OCR image: {e}"))?;
-    let input = engine
-        .prepare_input(source)
-        .map_err(|e| anyhow::anyhow!("ocrs prepare input: {e}"))?;
-    let words = engine
-        .detect_words(&input)
-        .map_err(|e| anyhow::anyhow!("ocrs detect words: {e}"))?;
-    let lines = engine.find_text_lines(&input, &words);
-    let recognized = engine
-        .recognize_text(&input, &lines)
-        .map_err(|e| anyhow::anyhow!("ocrs recognize: {e}"))?;
-    let mut texts: Vec<String> = Vec::new();
-    for line in recognized.iter().flatten() {
-        let text = line.to_string();
-        if text.len() > 1 {
-            texts.push(text);
-        }
-    }
+    let engine = OcrEngineHandle::load(det_path, rec_path)?;
+    let mut texts = engine.lines(image)?;
+    texts.retain(|text| text.len() > 1);
     let all = texts.join("\n") + "\n";
     std::fs::write(out_dir.join("ocr.txt"), &all)?;
     let numeric: Vec<&str> = texts
@@ -501,6 +480,13 @@ fn run_ocrs(image: &Image, det_path: &Path, rec_path: &Path, out_dir: &Path) -> 
     for t in numeric {
         println!("{t}");
     }
+
+    let hud = hud::extract(&engine, image);
+    let hud_path = out_dir.join("hud.json");
+    std::fs::write(&hud_path, hud.to_json())?;
+    println!("--- HUD ---");
+    println!("{}", hud.summary());
+    println!("wrote {}", hud_path.display());
     Ok(())
 }
 
