@@ -490,9 +490,12 @@ mod tests {
         let none = HudReading::default();
         assert_eq!(none.confirmed_field_count(), 0);
         assert!(!none.is_plausible());
-        let one = reading(Some(2123), None, None);
-        assert_eq!(one.confirmed_field_count(), 2); // tokens + capacity
-        assert!(one.is_plausible());
+        let two = reading(None, None, None);
+        assert_eq!(two.confirmed_field_count(), 2); // tokens + capacity
+        assert!(two.is_plausible());
+        let three = reading(Some(2123), None, None);
+        assert_eq!(three.confirmed_field_count(), 3); // coins + tokens + capacity
+        assert!(three.is_plausible());
         let partial_capacity = HudReading {
             capacity_used: Some(1),
             capacity_total: None,

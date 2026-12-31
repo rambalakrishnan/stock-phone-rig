@@ -23,29 +23,13 @@ pub struct ScreenDetection {
 
 fn is_screen_pixel(r: u8, g: u8, b: u8) -> bool {
     let (r, g, b) = (r as i32, g as i32, b as i32);
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let chroma = max - min;
-
-    // Bright neutral pixels (white UI text, highlights) with low saturation.
-    // This intentionally does not count dim beige/grey walls.
-    let neutral = max >= 175 && chroma <= 45;
-
-    // Saturated greens/yellow-greens common in farm/UI content.
-    let green = g >= 65
-        && g > r
-        && g >= b - 5
-        && chroma >= 28
-        && (g - r) >= 8;
-
-    // Saturated blues/purples common in game UI and text outlines.
-    let blue = b >= 75
-        && b > r
-        && b >= g - 10
-        && chroma >= 28
-        && (b - r) >= 8;
-
-    neutral || green || blue
+    // Broad green/yellow/white display content. The mask is intentionally
+    // permissive; the geometry/edge gates below and HUD admission in the
+    // caller reject warm room scenes and other false positives.
+    let greenish = g > 55 && g * 100 >= r * 78 && g * 100 >= b * 75;
+    // Blue/purple UI elements and text outlines.
+    let bluish = b > 100 && b * 100 >= g * 80 && b * 100 >= r * 80;
+    greenish || bluish
 }
 
 /// Detect the largest screen-like quadrilateral in an RGB camera frame.
@@ -339,6 +323,23 @@ fn validate_quad_geometry(quad: &Quad, frame_w: f64, frame_h: f64, mask_pixels: 
             bail!("detected quad leaves the frame");
         }
     }
+
+    // A display fully in view should not have two or more corners on the
+    // image boundary. Room/curtain blobs and blown-out regions typically
+    // touch multiple frame edges; rejecting those avoids "bogus quad" crops.
+    let border_tol = 2.0;
+    let touching = corners
+        .iter()
+        .filter(|p| {
+            p.x <= border_tol
+                || p.y <= border_tol
+                || p.x >= frame_w - border_tol
+                || p.y >= frame_h - border_tol
+        })
+        .count();
+    if touching >= 2 {
+        bail!("detected quad touches the frame border ({touching} corners)");
+    }
     Ok(())
 }
 
@@ -573,6 +574,22 @@ mod tests {
             }
         }
         assert!(detect_screen_quad(&img).is_err());
+    }
+
+    #[test]
+    fn rejects_region_touching_frame_border() {
+        let mut img = RgbImage::from_pixel(240, 160, Rgb([12, 14, 16]));
+        for y in 0..110 {
+            for x in 20..220 {
+                img.put_pixel(x, y, Rgb([32, 165, 76]));
+            }
+        }
+        let err = detect_screen_quad(&img).expect_err("border-touching blob must be rejected");
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("border") || message.contains("entire frame") || message.contains("aspect"),
+            "unexpected error: {message}"
+        );
     }
 
     #[test]
