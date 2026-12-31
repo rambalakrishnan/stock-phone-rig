@@ -38,13 +38,17 @@ jobs:
             version="main-${GITHUB_SHA::8}"
           fi
           pkg="rig-asahi-${version}-aarch64-linux"
-          mkdir -p "dist/${pkg}/models"
-          cp rig-asahi/target/release/rig-asahi "dist/${pkg}/"
-          cp rig-asahi/README.md rig-asahi/fetch-models.sh "dist/${pkg}/"
-          cp stage/models/text-detection.onnx stage/models/text-recognition.onnx "dist/${pkg}/models/"
-          (cd "dist/${pkg}/models" && sha256sum text-detection.onnx text-recognition.onnx > SHA256SUMS)
-          tar -C dist -czf "dist/${pkg}.tar.gz" "${pkg}"
+          dir="rig-asahi"
+          rm -rf "dist/${dir}"
+          mkdir -p "dist/${dir}/models"
+          cp rig-asahi/target/release/rig-asahi "dist/${dir}/"
+          cp rig-asahi/README.md rig-asahi/fetch-models.sh "dist/${dir}/"
+          cp stage/models/text-detection.onnx stage/models/text-recognition.onnx "dist/${dir}/models/"
+          (cd "dist/${dir}/models" && sha256sum text-detection.onnx text-recognition.onnx > SHA256SUMS)
+          tar -C dist -czf "dist/${pkg}.tar.gz" "${dir}"
+          cp "dist/${pkg}.tar.gz" "dist/rig-asahi-aarch64-linux.tar.gz"
           (cd dist && sha256sum "${pkg}.tar.gz" > "${pkg}.tar.gz.sha256")
+          (cd dist && sha256sum "rig-asahi-aarch64-linux.tar.gz" > "rig-asahi-aarch64-linux.tar.gz.sha256")
           ls -lh dist
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

@@ -4,20 +4,23 @@ Asahi M1/Linux capture, screen-quad rectification, and shadow OCR binary for the
 
 ## Download and run
 
-Download the latest `rig-asahi-*-aarch64-linux.tar.gz` from GitHub Releases, unpack it, and run from that directory. OCR models are bundled in `models/`.
+Releases include a stable-name tarball (`rig-asahi-aarch64-linux.tar.gz`) with a constant top-level directory `rig-asahi/`. Install it once into a fixed location; future releases overwrite the same directory.
 
 ```bash
-TARBALL=rig-asahi-v0.1.0-aarch64-linux.tar.gz
+TARBALL=rig-asahi-aarch64-linux.tar.gz
 curl -fLO "https://github.com/rambalakrishnan/stock-phone-rig/releases/latest/download/$TARBALL"
-tar -xzf "$TARBALL"
-cd "${TARBALL%.tar.gz}"
-./rig-asahi --help
+mkdir -p ~/.local/rig-asahi ~/.local/bin
+tar -xzf "$TARBALL" --strip-components=1 --overwrite -C ~/.local/rig-asahi
+ln -sf ~/.local/rig-asahi/rig-asahi ~/.local/bin/rig-asahi
+~/.local/bin/rig-asahi --help
 ```
+
+Version-pinned tarballs (`rig-asahi-v0.1.0-aarch64-linux.tar.gz`) also extract with `--strip-components=1 -C ~/.local/rig-asahi`; older tarballs including v0.1.0 use the same command. OCR models are bundled in `models/`.
 
 ### Shadow OCR from an image
 
 ```bash
-./rig-asahi shadow --input frame.ppm --out-dir /tmp/shadow
+~/.local/bin/rig-asahi shadow --input frame.ppm --out-dir /tmp/shadow
 ```
 
 Outputs: `overlay.png` (detected quad), `rectified.png` (960x444 by default), `shadow.txt`, `ocr.txt`, `ocr_numeric.txt`.
@@ -32,14 +35,14 @@ Options:
 
 ```bash
 # Probe the V4L2 capture node
-./rig-asahi probe
+~/.local/bin/rig-asahi probe
 
 # Capture 10 frames after warmup, writing frame 9 as PPM
-./rig-asahi dump --out /tmp/clip.nv12 --frames 10 --warmup 60 \
+~/.local/bin/rig-asahi dump --out /tmp/clip.nv12 --frames 10 --warmup 60 \
   --ppm-first /tmp/frame.ppm --ppm-index 9
 
 # Rectify and OCR the frame
-./rig-asahi shadow --input /tmp/frame.ppm --out-dir /tmp/shadow
+~/.local/bin/rig-asahi shadow --input /tmp/frame.ppm --out-dir /tmp/shadow
 ```
 
 `--warmup` defaults to 15 frames. The first frames after stream start can be dark while ISP auto-exposure settles; use 60 for a reliable first capture.
