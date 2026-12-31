@@ -6,7 +6,7 @@
 mod hud;
 
 use anyhow::{bail, Context, Result};
-use hud::OcrEngineHandle;
+use hud::{HudReading, HudStabilizer, OcrEngineHandle};
 use kodecs_v4l::framesize::FrameSizeEnum;
 use kodecs_v4l::io::mmap::Stream as MmapStream;
 use kodecs_v4l::{Device, Format, FourCC};
@@ -14,12 +14,13 @@ use perception::{
     detect_screen_quad, draw_quad_overlay, load_rgb, pad_quad, rectify_screen, save_rgb, Image,
     Point2, Quad, ScreenDetection,
 };
+use image::ImageBuffer;
 use rig_asahi::{nv12_luma_stats, nv12_to_rgb24};
 use std::fs::File;
-use std::path::{Path, PathBuf};
 use std::io::{BufWriter, Write};
 use std::num::NonZeroU32;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_DEVICE: &str = "/dev/video0";
 const DEFAULT_WIDTH: u32 = 1280;
@@ -36,6 +37,7 @@ fn usage() -> &'static str {
   rig-asahi dump [--device /dev/video0] --out FILE.nv12 [--frames 10] [--width 1280] [--height 720] [--warmup 15] [--ppm-first FILE.ppm] [--ppm-index 0]
   rig-asahi rectify --input FRAME.png --out-dir DIR [--quad x1,y1,x2,y2,x3,y3,x4,y4] [--width 960] [--height 444] [--pad 0.015]
   rig-asahi shadow --input FRAME.png --out-dir DIR [--quad x1,y1,x2,y2,x3,y3,x4,y4] [--width 960] [--height 444] [--pad 0.015] [--no-ocr]
+  rig-asahi watch [--device /dev/video0] --out-dir DIR [--width 1280] [--height 720] [--warmup 15] [--interval-ms 1000] [--max-observations N]
 "
 }
 
@@ -71,6 +73,15 @@ enum Command {
         pad: f64,
         no_ocr: bool,
     },
+    Watch {
+        device: String,
+        out_dir: String,
+        width: u32,
+        height: u32,
+        warmup: u32,
+        interval_ms: u64,
+        max_observations: Option<u32>,
+    },
 }
 
 fn parse_args<I, S>(args: I) -> Result<Command>
@@ -92,6 +103,8 @@ where
     } else {
         (DEFAULT_WIDTH, DEFAULT_HEIGHT)
     };
+    let mut interval_ms: u64 = 1000;
+    let mut max_observations: Option<u32> = None;
     let mut width = default_w;
     let mut height = default_h;
     let mut warmup = DEFAULT_WARMUP;
@@ -118,6 +131,21 @@ where
                     .context("--pad must be a number")?;
             }
             "--no-ocr" => no_ocr = true,
+            "--interval-ms" => {
+                interval_ms = iter
+                    .next()
+                    .context("--interval-ms requires a positive integer")?
+                    .parse()
+                    .context("--interval-ms must be a positive integer")?;
+            }
+            "--max-observations" => {
+                max_observations = Some(
+                    iter.next()
+                        .context("--max-observations requires a positive integer")?
+                        .parse()
+                        .context("--max-observations must be a positive integer")?,
+                );
+            }
             "--frames" => {
                 frames = iter
                     .next()
@@ -167,6 +195,12 @@ where
     if frames == 0 || width == 0 || height == 0 {
         bail!("frames, width, and height must be > 0");
     }
+    if interval_ms == 0 {
+        bail!("--interval-ms must be > 0");
+    }
+    if max_observations == Some(0) {
+        bail!("--max-observations must be > 0");
+    }
 
     match cmd.as_str() {
         "probe" => Ok(Command::Probe { device }),
@@ -196,6 +230,15 @@ where
             quad: quad_arg,
             pad,
             no_ocr,
+        }),
+        "watch" => Ok(Command::Watch {
+            device,
+            out_dir: out_dir.context("watch requires --out-dir")?,
+            width,
+            height,
+            warmup,
+            interval_ms,
+            max_observations,
         }),
         _ => bail!("unknown command `{cmd}`\n{}", usage()),
     }
@@ -354,6 +397,32 @@ fn fmt_quad(q: &Quad) -> String {
         .join(" ")
 }
 
+fn clean_outputs(out_dir: &Path) {
+    for name in [
+        "overlay.png",
+        "rectified.png",
+        "hud.json",
+        "ocr.txt",
+        "ocr_numeric.txt",
+        "shadow.txt",
+        "latest.txt",
+    ] {
+        let path = out_dir.join(name);
+        if path.exists() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn write_rejection(out_dir: &Path, input: &str, reason: &str, detail: &str) -> Result<()> {
+    clean_outputs(out_dir);
+    let summary = format!(
+        "valid=false\nreason={reason}\ninput={input}\ndetail={detail}\n"
+    );
+    std::fs::write(out_dir.join("shadow.txt"), summary)?;
+    Ok(())
+}
+
 fn run_shadow(
     input: &str,
     out_dir: &str,
@@ -370,10 +439,48 @@ fn run_shadow(
     let (raw_quad, detection): (Quad, Option<ScreenDetection>) = if let Some(q) = quad_arg {
         (parse_quad_arg(q)?, None)
     } else {
-        let det = detect_screen_quad(&img)?;
-        (det.quad, Some(det))
+        match detect_screen_quad(&img) {
+            Ok(det) => (det.quad, Some(det)),
+            Err(err) => {
+                let detail = format!("{err:#}");
+                write_rejection(&out_dir, input, "no_screen", &detail)?;
+                bail!("shadow rejected: no screen detected ({detail})");
+            }
+        }
     };
     let quad = pad_quad(&raw_quad, pad)?;
+    let rectified = rectify_screen(&img, &quad, width, height)?;
+
+    let engine = if run_ocr {
+        match load_ocr_engine() {
+            Ok(engine) => Some(engine),
+            Err(err) => {
+                let detail = format!("{err:#}");
+                write_rejection(&out_dir, input, "ocr_unavailable", &detail)?;
+                return Err(err);
+            }
+        }
+    } else {
+        None
+    };
+
+    let hud = engine
+        .as_ref()
+        .map(|engine| hud::extract(engine, &rectified));
+    if let Some(reading) = &hud {
+        if !reading.is_plausible() {
+            let detail = format!(
+                "confirmed_fields={} raw={}",
+                reading.confirmed_field_count(),
+                reading.summary()
+            );
+            write_rejection(&out_dir, input, "hud_unconfirmed", &detail)?;
+            bail!(
+                "shadow rejected: detected region did not contain a confirmed HUD ({detail})"
+            );
+        }
+    }
+
     println!("raw quad:     {}", fmt_quad(&raw_quad));
     println!("padded quad:  {} (pad={pad})", fmt_quad(&quad));
     if let Some(det) = &detection {
@@ -383,18 +490,18 @@ fn run_shadow(
         );
     }
 
+    clean_outputs(&out_dir);
     let overlay = draw_quad_overlay(&img, &quad);
     let overlay_path = out_dir.join("overlay.png");
     save_rgb(&overlay, &overlay_path)?;
     println!("wrote {}", overlay_path.display());
 
-    let rectified = rectify_screen(&img, &quad, width, height)?;
     let rectified_path = out_dir.join("rectified.png");
     save_rgb(&rectified, &rectified_path)?;
     println!("wrote {} ({}x{})", rectified_path.display(), width, height);
 
     let mut summary = format!(
-        "input={input}\nraw_quad={}\npadded_quad={}\nrectified={}x{}\n",
+        "valid=true\ninput={input}\nraw_quad={}\npadded_quad={}\nrectified={}x{}\n",
         fmt_quad(&raw_quad),
         fmt_quad(&quad),
         width,
@@ -406,10 +513,18 @@ fn run_shadow(
             det.mask_pixels, det.active_blocks, det.hull_points
         ));
     }
+    if let Some(reading) = &hud {
+        summary.push_str(&format!(
+            "screen=farm_hud\nconfirmed_fields={}\n",
+            reading.confirmed_field_count()
+        ));
+    } else {
+        summary.push_str("ocr=skipped\n");
+    }
     std::fs::write(out_dir.join("shadow.txt"), &summary)?;
 
-    if run_ocr {
-        run_ocr_auto(&rectified, &rectified_path, &out_dir)?;
+    if let (Some(engine), Some(reading)) = (&engine, &hud) {
+        write_ocr_outputs(engine, &rectified, &out_dir, reading, true)?;
     }
     println!("shadow outputs in {}", out_dir.display());
     Ok(())
@@ -435,33 +550,26 @@ fn ocrs_models_dir() -> PathBuf {
         .join(".cache/ocrs")
 }
 
-fn run_ocr_auto(image: &Image, image_path: &Path, out_dir: &Path) -> Result<()> {
+fn load_ocr_engine() -> Result<OcrEngineHandle> {
     let models_dir = ocrs_models_dir();
     let det = models_dir.join("text-detection.onnx");
     let rec = models_dir.join("text-recognition.onnx");
-    if det.is_file() && rec.is_file() {
-        return run_ocrs(image, &det, &rec, out_dir);
+    if !det.is_file() || !rec.is_file() {
+        bail!(
+            "OCR models not found in {}; run rig-asahi/fetch-models.sh (release tarballs bundle models/)",
+            models_dir.display()
+        );
     }
-    let has_tesseract = std::process::Command::new("tesseract")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if has_tesseract {
-        let hud_path = out_dir.join("hud.json");
-        if hud_path.exists() {
-            let _ = std::fs::remove_file(hud_path);
-        }
-        return run_tesseract(image_path, out_dir);
-    }
-    bail!(
-        "no OCR backend found: download ocrs models to {} or install tesseract",
-        models_dir.display()
-    );
+    OcrEngineHandle::load(&det, &rec)
 }
 
-fn run_ocrs(image: &Image, det_path: &Path, rec_path: &Path, out_dir: &Path) -> Result<()> {
-    let engine = OcrEngineHandle::load(det_path, rec_path)?;
+fn write_ocr_outputs(
+    engine: &OcrEngineHandle,
+    image: &Image,
+    out_dir: &Path,
+    hud: &HudReading,
+    verbose: bool,
+) -> Result<()> {
     let mut texts = engine.lines(image)?;
     texts.retain(|text| text.len() > 1);
     let all = texts.join("\n") + "\n";
@@ -472,16 +580,17 @@ fn run_ocrs(image: &Image, det_path: &Path, rec_path: &Path, out_dir: &Path) -> 
         .filter(|s| s.chars().any(|c| c.is_ascii_digit()))
         .collect();
     std::fs::write(out_dir.join("ocr_numeric.txt"), numeric.join("\n") + "\n")?;
-    println!("--- OCR (ocrs) ---");
-    for t in &texts {
-        println!("{t}");
-    }
-    println!("--- OCR numeric lines ---");
-    for t in numeric {
-        println!("{t}");
+    if verbose {
+        println!("--- OCR (ocrs) ---");
+        for t in &texts {
+            println!("{t}");
+        }
+        println!("--- OCR numeric lines ---");
+        for t in numeric {
+            println!("{t}");
+        }
     }
 
-    let hud = hud::extract(&engine, image);
     let hud_path = out_dir.join("hud.json");
     std::fs::write(&hud_path, hud.to_json())?;
     println!("--- HUD ---");
@@ -490,31 +599,206 @@ fn run_ocrs(image: &Image, det_path: &Path, rec_path: &Path, out_dir: &Path) -> 
     Ok(())
 }
 
-fn run_tesseract(image_path: &Path, out_dir: &Path) -> Result<()> {
-    let output = std::process::Command::new("tesseract")
-        .arg(image_path)
-        .arg("stdout")
-        .args(["--psm", "11", "-l", "eng"])
-        .output()
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                anyhow::anyhow!(
-                    "tesseract not found; install tesseract + English traineddata (Fedora: tesseract tesseract-langpack-eng)"
-                )
-            } else {
-                anyhow::anyhow!("run tesseract: {e}")
-            }
-        })?;
-    if !output.status.success() {
+fn unix_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+fn quad_json(quad: &Quad) -> String {
+    let pts: Vec<String> = quad
+        .corners
+        .iter()
+        .map(|p| format!("[{:.1},{:.1}]", p.x, p.y))
+        .collect();
+    format!("[{}]", pts.join(","))
+}
+
+fn write_invalid_observation(writer: &mut impl Write, frame: u32, reason: &str) -> Result<()> {
+    writeln!(
+        writer,
+        "{{\"ts_unix_ms\":{},\"frame\":{},\"valid\":false,\"reason\":\"{}\",\"screen\":\"unknown\",\"settled\":false,\"quad\":null,\"hud\":null,\"agreement\":null}}",
+        unix_ms(),
+        frame,
+        reason
+    )?;
+    writer.flush()?;
+    Ok(())
+}
+
+/// Live shadow-mode loop: direct V4L2 capture, hard admission, stabilized HUD
+/// extraction, and one JSONL observation per interval. No HID actions.
+#[allow(clippy::too_many_arguments)]
+fn run_watch(
+    device_path: &str,
+    out_dir: &str,
+    width: u32,
+    height: u32,
+    warmup: u32,
+    interval_ms: u64,
+    max_observations: Option<u32>,
+) -> Result<()> {
+    let engine = load_ocr_engine()?;
+    let out_dir = PathBuf::from(out_dir);
+    std::fs::create_dir_all(&out_dir)
+        .with_context(|| format!("create output directory {}", out_dir.display()))?;
+    clean_outputs(&out_dir);
+
+    let dev = Device::with_path(device_path)
+        .with_context(|| format!("open V4L2 device {device_path}"))?;
+    let requested = Format::new(width, height, FourCC::new(b"NV12"));
+    let format = dev
+        .set_format(&requested)
+        .with_context(|| format!("set NV12 {width}x{height}"))?;
+    if format.fourcc != FourCC::new(b"NV12") {
+        bail!("driver did not accept NV12; active format: {format}");
+    }
+    if format.width != width || format.height != height {
         bail!(
-            "tesseract failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            "driver adjusted format to {}x{} (requested {width}x{height})",
+            format.width,
+            format.height
         );
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    std::fs::write(out_dir.join("ocr.txt"), text.as_bytes())?;
-    println!("--- OCR (psm 11) ---");
-    println!("{}", text.trim());
+    let mut stream = MmapStream::new(
+        &dev,
+        NonZeroU32::new(4).unwrap(),
+        Some(Duration::from_secs(2)),
+    )
+    .context("create MMAP capture stream")?;
+    for _ in 0..warmup {
+        let _ = stream.next_frame().context("dequeue warmup frame")?;
+    }
+    if warmup > 0 {
+        println!("discarded {warmup} warmup frame(s)");
+    }
+
+    let obs_path = out_dir.join("observations.jsonl");
+    let mut writer = BufWriter::new(
+        File::create(&obs_path).with_context(|| format!("create {}", obs_path.display()))?,
+    );
+    let mut stabilizer = HudStabilizer::new(3);
+    let mut observations = 0u32;
+    let mut next_due = Instant::now();
+    let frame_w = format.width as usize;
+    let frame_h = format.height as usize;
+    let stride = format.stride as usize;
+
+    println!(
+        "watching {device_path} at {width}x{height}; interval={interval_ms}ms; observations={}",
+        obs_path.display()
+    );
+
+    loop {
+        if let Some(limit) = max_observations {
+            if observations >= limit {
+                break;
+            }
+        }
+        let (buf, meta) = stream.next_frame().context("dequeue frame")?;
+        let now = Instant::now();
+        if now < next_due {
+            continue;
+        }
+        next_due = now + Duration::from_millis(interval_ms);
+
+        let rgb = nv12_to_rgb24(buf, frame_w, frame_h, stride, stride);
+        let img: Image = ImageBuffer::from_raw(format.width, format.height, rgb)
+            .context("build RGB frame buffer")?;
+
+        let detection = match detect_screen_quad(&img) {
+            Ok(det) => det,
+            Err(err) => {
+                stabilizer.reset();
+                clean_outputs(&out_dir);
+                write_invalid_observation(&mut writer, meta.sequence, "no_screen")?;
+                println!("frame {}: invalid reason=no_screen ({err:#})", meta.sequence);
+                observations += 1;
+                continue;
+            }
+        };
+        let raw_quad = detection.quad;
+        let quad = match pad_quad(&raw_quad, DEFAULT_PAD) {
+            Ok(q) => q,
+            Err(_) => {
+                stabilizer.reset();
+                clean_outputs(&out_dir);
+                write_invalid_observation(&mut writer, meta.sequence, "geometry_invalid")?;
+                observations += 1;
+                continue;
+            }
+        };
+        let rectified = match rectify_screen(
+            &img,
+            &quad,
+            DEFAULT_SHADOW_WIDTH,
+            DEFAULT_SHADOW_HEIGHT,
+        ) {
+            Ok(r) => r,
+            Err(_) => {
+                stabilizer.reset();
+                clean_outputs(&out_dir);
+                write_invalid_observation(&mut writer, meta.sequence, "rectify_failed")?;
+                observations += 1;
+                continue;
+            }
+        };
+        let reading = hud::extract(&engine, &rectified);
+        if !reading.is_plausible() {
+            stabilizer.reset();
+            clean_outputs(&out_dir);
+            write_invalid_observation(&mut writer, meta.sequence, "hud_unconfirmed")?;
+            println!(
+                "frame {}: invalid reason=hud_unconfirmed confirmed_fields={}",
+                meta.sequence,
+                reading.confirmed_field_count()
+            );
+            observations += 1;
+            continue;
+        }
+
+        let agreement = stabilizer.update(&reading);
+        let settled = agreement.all();
+        writeln!(
+            writer,
+            "{{\"ts_unix_ms\":{},\"frame\":{},\"valid\":true,\"reason\":\"ok\",\"screen\":\"farm_hud\",\"settled\":{},\"quad\":{},\"hud\":{},\"agreement\":{}}}",
+            unix_ms(),
+            meta.sequence,
+            settled,
+            quad_json(&raw_quad),
+            reading.to_json_compact(),
+            agreement.to_json_compact()
+        )?;
+        writer.flush()?;
+
+        let overlay = draw_quad_overlay(&img, &quad);
+        save_rgb(&overlay, &out_dir.join("overlay.png"))?;
+        save_rgb(&rectified, &out_dir.join("rectified.png"))?;
+        std::fs::write(out_dir.join("hud.json"), reading.to_json())?;
+        std::fs::write(
+            out_dir.join("latest.txt"),
+            format!(
+                "valid=true\nframe={}\nscreen=farm_hud\nsettled={settled}\nquad={}\n{}
+",
+                meta.sequence,
+                quad_json(&raw_quad),
+                reading.summary()
+            ),
+        )?;
+        println!(
+            "frame {}: valid screen=farm_hud settled={settled} {}",
+            meta.sequence,
+            reading.summary()
+        );
+        observations += 1;
+    }
+
+    writer.flush()?;
+    println!(
+        "wrote {observations} observation(s) to {}",
+        obs_path.display()
+    );
     Ok(())
 }
 
@@ -564,6 +848,23 @@ fn main() -> Result<()> {
             quad.as_deref(),
             pad,
             !no_ocr,
+        ),
+        Command::Watch {
+            device,
+            out_dir,
+            width,
+            height,
+            warmup,
+            interval_ms,
+            max_observations,
+        } => run_watch(
+            &device,
+            &out_dir,
+            width,
+            height,
+            warmup,
+            interval_ms,
+            max_observations,
         ),
     }
 }

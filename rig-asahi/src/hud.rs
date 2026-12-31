@@ -90,7 +90,7 @@ pub struct HudRaw {
     pub capacity: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct HudReading {
     pub coins: Option<u32>,
     pub diamonds: Option<u32>,
@@ -215,6 +215,42 @@ fn opt_str(value: Option<&str>) -> String {
 }
 
 impl HudReading {
+    /// Number of independent logical HUD fields parsed from this frame.
+    /// Capacity counts once, and only when both `used` and `total` parsed.
+    pub fn confirmed_field_count(&self) -> usize {
+        let fields = [
+            self.coins.is_some(),
+            self.diamonds.is_some(),
+            self.tokens.is_some(),
+            self.level.is_some(),
+            self.capacity_used.is_some() && self.capacity_total.is_some(),
+        ];
+        fields.into_iter().filter(|present| *present).count()
+    }
+
+    /// Conservative admission rule: at least two independent parsed fields.
+    pub fn is_plausible(&self) -> bool {
+        self.confirmed_field_count() >= 2
+    }
+
+    /// Single-line JSON object for JSONL observation records.
+    pub fn to_json_compact(&self) -> String {
+        format!(
+            "{{\"coins\":{},\"diamonds\":{},\"tokens\":{},\"level\":{},\"capacity\":{{\"used\":{},\"total\":{}}},\"raw\":{{\"coins\":{},\"diamonds\":{},\"tokens\":{},\"level\":{},\"capacity\":{}}}}}",
+            opt_u32(self.coins),
+            opt_u32(self.diamonds),
+            opt_u32(self.tokens),
+            opt_u32(self.level),
+            opt_u32(self.capacity_used),
+            opt_u32(self.capacity_total),
+            opt_str(self.raw.coins.as_deref()),
+            opt_str(self.raw.diamonds.as_deref()),
+            opt_str(self.raw.tokens.as_deref()),
+            opt_str(self.raw.level.as_deref()),
+            opt_str(self.raw.capacity.as_deref()),
+        )
+    }
+
     pub fn to_json(&self) -> String {
         let mut s = String::new();
         s.push_str("{\n");
@@ -271,6 +307,86 @@ impl HudReading {
             self.level.map(|v| v.to_string()).unwrap_or_else(|| "?".into()),
             cap
         )
+    }
+}
+
+/// Per-field temporal agreement result for the current reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HudAgreement {
+    pub coins: bool,
+    pub diamonds: bool,
+    pub tokens: bool,
+    pub level: bool,
+    pub capacity: bool,
+}
+
+impl HudAgreement {
+    /// True when every logical field is present and agreed across the window.
+    pub fn all(&self) -> bool {
+        self.coins && self.diamonds && self.tokens && self.level && self.capacity
+    }
+
+    pub fn to_json_compact(&self) -> String {
+        format!(
+            "{{\"coins\":{},\"diamonds\":{},\"tokens\":{},\"level\":{},\"capacity\":{}}}",
+            self.coins, self.diamonds, self.tokens, self.level, self.capacity
+        )
+    }
+}
+
+/// Sliding-window agreement tracker. Only feed accepted/plausible readings;
+/// call [`HudStabilizer::reset`] whenever screen admission fails so a phone
+/// disappearing or a cutscene cannot carry stale agreement forward.
+#[derive(Debug, Clone)]
+pub struct HudStabilizer {
+    window: usize,
+    recent: Vec<HudReading>,
+}
+
+impl HudStabilizer {
+    pub fn new(window: usize) -> Self {
+        Self {
+            window: window.max(1),
+            recent: Vec::new(),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.recent.clear();
+    }
+
+    pub fn update(&mut self, reading: &HudReading) -> HudAgreement {
+        self.recent.push(reading.clone());
+        if self.recent.len() > self.window {
+            self.recent.remove(0);
+        }
+        let full = self.recent.len() >= self.window;
+        let same = |get: fn(&HudReading) -> Option<u32>| -> bool {
+            if !full {
+                return false;
+            }
+            let first = get(&self.recent[0]);
+            first.is_some() && self.recent.iter().all(|r| get(r) == first)
+        };
+        let capacity = if !full {
+            false
+        } else {
+            let first = self.recent[0]
+                .capacity_used
+                .zip(self.recent[0].capacity_total);
+            first.is_some()
+                && self
+                    .recent
+                    .iter()
+                    .all(|r| r.capacity_used.zip(r.capacity_total) == first)
+        };
+        HudAgreement {
+            coins: same(|r| r.coins),
+            diamonds: same(|r| r.diamonds),
+            tokens: same(|r| r.tokens),
+            level: same(|r| r.level),
+            capacity,
+        }
     }
 }
 
@@ -355,5 +471,79 @@ mod tests {
             assert!(r.x1 <= 1.0 && r.y1 <= 1.0);
             assert!(r.x0 < r.x1 && r.y0 < r.y1);
         }
+    }
+
+    fn reading(coins: Option<u32>, diamonds: Option<u32>, level: Option<u32>) -> HudReading {
+        HudReading {
+            coins,
+            diamonds,
+            tokens: Some(909),
+            level,
+            capacity_used: Some(1050),
+            capacity_total: Some(2000),
+            raw: HudRaw::default(),
+        }
+    }
+
+    #[test]
+    fn plausibility_requires_two_confirmed_fields() {
+        let none = HudReading::default();
+        assert_eq!(none.confirmed_field_count(), 0);
+        assert!(!none.is_plausible());
+        let one = reading(Some(2123), None, None);
+        assert_eq!(one.confirmed_field_count(), 2); // tokens + capacity
+        assert!(one.is_plausible());
+        let partial_capacity = HudReading {
+            capacity_used: Some(1),
+            capacity_total: None,
+            ..HudReading::default()
+        };
+        assert_eq!(partial_capacity.confirmed_field_count(), 0);
+    }
+
+    #[test]
+    fn compact_json_is_single_line_and_matches_fields() {
+        let r = HudReading {
+            coins: Some(2123),
+            diamonds: Some(43),
+            tokens: Some(909),
+            level: Some(39),
+            capacity_used: Some(1050),
+            capacity_total: Some(2000),
+            raw: HudRaw {
+                coins: Some("2 123".into()),
+                ..Default::default()
+            },
+        };
+        let json = r.to_json_compact();
+        assert!(!json.contains('\n'));
+        assert!(json.contains("\"coins\":2123"));
+        assert!(json.contains("\"capacity\":{\"used\":1050,\"total\":2000}"));
+        assert!(json.contains("\"raw\":{\"coins\":\"2 123\""));
+    }
+
+    #[test]
+    fn stabilizer_requires_full_window_agreement_and_resets() {
+        let mut stab = HudStabilizer::new(3);
+        let a = reading(Some(2123), Some(43), Some(39));
+        assert!(!stab.update(&a).coins);
+        assert!(!stab.update(&a).coins);
+        let agreed = stab.update(&a);
+        assert!(agreed.all());
+        assert!(agreed.to_json_compact().contains("\"capacity\":true"));
+
+        // A changed value invalidates only that field immediately.
+        let b = reading(Some(2124), Some(43), Some(39));
+        let changed = stab.update(&b);
+        assert!(!changed.coins);
+        assert!(changed.diamonds);
+        assert!(!changed.all());
+
+        // Missing field is never agreed.
+        let missing = reading(Some(2124), Some(43), None);
+        assert!(!stab.update(&missing).level);
+
+        stab.reset();
+        assert!(!stab.update(&b).coins);
     }
 }

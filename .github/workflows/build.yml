@@ -29,6 +29,11 @@ jobs:
       - name: Test perception crate
         working-directory: perception
         run: cargo test
+      - name: Test motion crate
+        working-directory: motion
+        run: cargo test
+      - name: Test firmware HID encoder on host
+        run: rustc --edition 2021 --test firmware/src/hid.rs -o /tmp/fw_hid_test && /tmp/fw_hid_test
 
   rig-asahi:
     name: Asahi capture crate

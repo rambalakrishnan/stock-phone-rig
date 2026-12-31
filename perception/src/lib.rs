@@ -23,11 +23,29 @@ pub struct ScreenDetection {
 
 fn is_screen_pixel(r: u8, g: u8, b: u8) -> bool {
     let (r, g, b) = (r as i32, g as i32, b as i32);
-    // Green/yellow/white display content; excludes skin-like orange/brown.
-    let greenish = g > 55 && g * 100 >= r * 78 && g * 100 >= b * 75;
-    // Blue/purple UI elements.
-    let bluish = b > 100 && b * 100 >= g * 80 && b * 100 >= r * 80;
-    greenish || bluish
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let chroma = max - min;
+
+    // Bright neutral pixels (white UI text, highlights) with low saturation.
+    // This intentionally does not count dim beige/grey walls.
+    let neutral = max >= 175 && chroma <= 45;
+
+    // Saturated greens/yellow-greens common in farm/UI content.
+    let green = g >= 65
+        && g > r
+        && g >= b - 5
+        && chroma >= 28
+        && (g - r) >= 8;
+
+    // Saturated blues/purples common in game UI and text outlines.
+    let blue = b >= 75
+        && b > r
+        && b >= g - 10
+        && chroma >= 28
+        && (b - r) >= 8;
+
+    neutral || green || blue
 }
 
 /// Detect the largest screen-like quadrilateral in an RGB camera frame.
@@ -151,14 +169,7 @@ pub fn detect_screen_quad(img: &RgbImage) -> Result<ScreenDetection> {
     let hull_points = hull.len();
     let quad_points = simplify_to_quad(hull);
     let quad = order_quad(quad_points)?;
-    let area = quad.signed_area().abs();
-    let frame_area = (w as f64) * (h as f64);
-    if area < frame_area * 0.02 {
-        bail!("detected quad too small ({area:.1} px^2)");
-    }
-    if area > frame_area * 0.98 {
-        bail!("detected quad covers nearly the entire frame; refusing");
-    }
+    validate_quad_geometry(&quad, w as f64, h as f64, mask_pixels)?;
 
     Ok(ScreenDetection {
         quad,
@@ -270,6 +281,65 @@ fn signed_area_points(pts: &[Point2]) -> f64 {
         sum += p.x * q.y - q.x * p.y;
     }
     0.5 * sum
+}
+
+/// Additional geometry gates for a detected display quadrilateral.
+///
+/// A color-mask candidate is not enough: a room, curtain, or patterned object
+/// can occasionally produce a large connected blob. The active phone display
+/// is a wide landscape rectangle (about 2.17:1 for the Galaxy A16) seen under
+/// perspective, so reject extreme aspect ratios, tiny/cropped quads, and
+/// near-empty hulls before any HUD work is attempted.
+fn validate_quad_geometry(quad: &Quad, frame_w: f64, frame_h: f64, mask_pixels: usize) -> Result<()> {
+    let corners = quad.corners;
+    let dist = |a: Point2, b: Point2| ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt();
+    let top = dist(corners[0], corners[1]);
+    let bottom = dist(corners[3], corners[2]);
+    let left = dist(corners[0], corners[3]);
+    let right = dist(corners[1], corners[2]);
+    if top.min(bottom).min(left).min(right) < 24.0 {
+        bail!("detected quad has a side shorter than 24 px");
+    }
+    let width = (top + bottom) * 0.5;
+    let height = (left + right) * 0.5;
+    let aspect = (width / height).max(height / width);
+    // Landscape phone display is ~2.17:1; allow rotation/portrait orientation
+    // and perspective foreshortening, but reject squares and thin slivers.
+    if !(1.20..=3.40).contains(&aspect) {
+        bail!("detected quad aspect ratio {aspect:.2} is not screen-like");
+    }
+
+    let area = quad.signed_area().abs();
+    let frame_area = frame_w * frame_h;
+    if area < frame_area * 0.03 {
+        bail!("detected quad too small ({area:.1} px^2)");
+    }
+    if area > frame_area * 0.90 {
+        bail!("detected quad covers nearly the entire frame; refusing");
+    }
+
+    // The selected display-colored pixels should meaningfully fill the fitted
+    // quad. Holes from dark UI are fine; a mostly empty hull is not.
+    let fill = mask_pixels as f64 / area;
+    if fill < 0.12 {
+        bail!("detected quad is mostly empty (mask fill {fill:.2})");
+    }
+
+    // Reject extreme perspective: the two roughly parallel edge pairs should
+    // not differ wildly in length.
+    let side_ratio = (top.max(bottom) / top.min(bottom))
+        .max(left.max(right) / left.min(right));
+    if side_ratio > 2.2 {
+        bail!("detected quad perspective too extreme (side ratio {side_ratio:.2})");
+    }
+
+    // All corners must lie inside the frame with a small tolerance.
+    for p in &corners {
+        if p.x < -1.0 || p.y < -1.0 || p.x > frame_w + 1.0 || p.y > frame_h + 1.0 {
+            bail!("detected quad leaves the frame");
+        }
+    }
+    Ok(())
 }
 
 /// Expand a quad outward from its centroid by `pad_fraction` (0.02 = 2%).
@@ -438,5 +508,88 @@ mod tests {
         ]);
         let out = rectify_screen(&img, &quad, 3, 2).expect("rectify");
         assert_eq!(out.get_pixel(1, 1), &Rgb([255, 128, 64]));
+    }
+
+    fn draw_screen_like_scene() -> RgbImage {
+        // Dim room with warm beige/brown furniture and a few saturated tiny
+        // colored specks. No coherent display-like region is present.
+        let mut img = RgbImage::from_pixel(256, 144, Rgb([58, 52, 44]));
+        for y in 0..144 {
+            for x in 0..256 {
+                let warm = ((x / 17 + y / 11) % 3) as u8;
+                let p = match warm {
+                    0 => Rgb([120, 98, 72]),
+                    1 => Rgb([88, 80, 68]),
+                    _ => Rgb([44, 42, 38]),
+                };
+                img.put_pixel(x, y, p);
+            }
+        }
+        // Small isolated green/blue/white specks, each below block threshold.
+        for i in 0..40u32 {
+            let x = (i * 37 + 11) % 250;
+            let y = (i * 53 + 7) % 138;
+            let c = match i % 3 {
+                0 => Rgb([20, 170, 40]),
+                1 => Rgb([40, 90, 210]),
+                _ => Rgb([240, 240, 240]),
+            };
+            img.put_pixel(x, y, c);
+        }
+        img
+    }
+
+    #[test]
+    fn rejects_warm_room_scene_without_display() {
+        let img = draw_screen_like_scene();
+        assert!(
+            detect_screen_quad(&img).is_err(),
+            "a dim room with scattered specks must not produce a display quad"
+        );
+    }
+
+    #[test]
+    fn rejects_square_green_region() {
+        let mut img = RgbImage::from_pixel(240, 160, Rgb([12, 14, 16]));
+        for y in 30..130 {
+            for x in 70..170 {
+                img.put_pixel(x, y, Rgb([30, 170, 80]));
+            }
+        }
+        let err = detect_screen_quad(&img).expect_err("square region is not phone-shaped");
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("aspect ratio") || message.contains("mostly empty"),
+            "unexpected error: {message}"
+        );
+    }
+
+    #[test]
+    fn rejects_tiny_screen_region() {
+        let mut img = RgbImage::from_pixel(400, 300, Rgb([10, 10, 10]));
+        for y in 100..120 {
+            for x in 100..140 {
+                img.put_pixel(x, y, Rgb([40, 180, 70]));
+            }
+        }
+        assert!(detect_screen_quad(&img).is_err());
+    }
+
+    #[test]
+    fn accepts_landscape_green_screen_with_perspective() {
+        // Trapezoid: top edge shorter than bottom edge, as with a tilted phone.
+        let mut img = RgbImage::from_pixel(300, 180, Rgb([15, 15, 15]));
+        for y in 30..150 {
+            let t = (y - 30) as f32 / 120.0;
+            let x0 = 70.0 - 20.0 * t;
+            let x1 = 230.0 + 20.0 * t;
+            for x in (x0.round() as i32)..=(x1.round() as i32) {
+                if x >= 0 && x < 300 {
+                    img.put_pixel(x as u32, y, Rgb([32, 160, 84]));
+                }
+            }
+        }
+        let det = detect_screen_quad(&img).expect("perspective screen should detect");
+        assert!(det.quad.signed_area().abs() > 10_000.0);
     }
 }

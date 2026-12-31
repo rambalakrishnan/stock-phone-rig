@@ -1,0 +1,10 @@
+[package]
+name = "motion"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Human-like touch trajectories and low-level Down/Move/Up plans for the rig"
+publish = false
+
+[dependencies]
+protocol = { path = "../protocol" }
