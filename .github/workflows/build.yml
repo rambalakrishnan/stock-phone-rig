@@ -95,8 +95,12 @@ jobs:
           set -euo pipefail
           ELF="target/xtensa-esp32s3-espidf/release/hayday-rig-firmware"
           test -f "$ELF"
+          SDKCONFIG="$(find target -name sdkconfig -type f | head -n 1)"
+          echo "sdkconfig: $SDKCONFIG"
+          grep -E 'CONFIG_ESP_CONSOLE_(UART_DEFAULT|SECONDARY_USB_SERIAL_JTAG)' "$SDKCONFIG"
           find target -maxdepth 3 -type f \( -name 'hayday-rig-firmware' -o -name '*.bin' \) -printf '%p %s bytes\n' | sort || true
           bash export-image.sh "$ELF" "$GITHUB_WORKSPACE/dist/hayday-rig-firmware-esp32s3.bin"
+          cp "$ELF" "$GITHUB_WORKSPACE/dist/hayday-rig-firmware-esp32s3.elf"
           (cd "$GITHUB_WORKSPACE/dist" && sha256sum hayday-rig-firmware-esp32s3.bin > hayday-rig-firmware-esp32s3.bin.sha256)
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
@@ -105,4 +109,5 @@ jobs:
           path: |
             dist/hayday-rig-firmware-esp32s3.bin
             dist/hayday-rig-firmware-esp32s3.bin.sha256
+            dist/hayday-rig-firmware-esp32s3.elf
           if-no-files-found: error

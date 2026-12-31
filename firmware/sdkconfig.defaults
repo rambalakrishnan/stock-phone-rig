@@ -14,10 +14,14 @@ CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
 CONFIG_LIBC_NEWLIB=y
 # CONFIG_LIBC_PICOLIBC is not set
 
-# Console on UART0 (GPIO43/44), not the native USB port / USB Serial JTAG;
-# TinyUSB on GPIO19/20 will own the native USB OTG port later.
+# Primary console on UART0 (GPIO43/44), mirrored as non-blocking output to
+# the native USB Serial/JTAG port. This makes the same boot/BLE/control logs
+# visible on /dev/ttyACM0 when only the native USB port is plugged into the
+# host, without needing a USB-UART adapter. If TinyUSB later claims GPIO19/20
+# for USB OTG, remove the secondary USB Serial/JTAG console or switch to a
+# separate UART-only monitor path.
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
-CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y
 CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
 
 # Rust-friendly task stacks
